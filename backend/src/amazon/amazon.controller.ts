@@ -35,6 +35,13 @@ import { DealCheckService } from './deal-check.service';
 import { ClerkAuthGuard } from '../auth/clerk-auth.guard';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { FeesEstimateApiKeyDto } from './dto/fees-estimate-api-key.dto';
+import { KeepaProductApiKeyDto } from './dto/keepa-product-api-key.dto';
+import { KeepaClient } from './keepa.client';
+import {
+  missingKeepaProduct,
+  resolveKeepaMarketplace,
+  summarizeKeepaProduct,
+} from './keepa-product-summary.util';
 import { AmazonSyncService } from './amazon-sync.service';
 import { AmazonSyncProcessor } from './amazon-sync.processor';
 
@@ -52,6 +59,7 @@ export class AmazonController {
     private readonly productFinder: ProductFinderService,
     private readonly prepCenterInboundSheet: PrepCenterInboundSheetService,
     private readonly dealCheck: DealCheckService,
+    private readonly keepa: KeepaClient,
   ) {}
 
   @Get('ping')
@@ -1348,6 +1356,48 @@ ping() {
       marketplaceId: dto.marketplaceId,
       currency: dto.currency,
     });
+  }
+
+  /**
+   * Read-only Keepa sales-rank snapshot for sourcing scripts.
+   * Server-to-server: `x-api-key: ${SELLERBUNKER_API_KEY}`.
+   * Env: SELLERBUNKER_API_KEY, SELLERBUNKER_API_ORG_ID, KEEPA_API_KEY.
+   * One Keepa product call (1 token per ASIN, cached history). No DB writes.
+   *
+   * Example: POST /api/amazon/keepa-product-api-key
+   */
+  @UseGuards(ApiKeyGuard)
+  @Post('keepa-product-api-key')
+  async keepaProductApiKey(@Body() dto: KeepaProductApiKeyDto) {
+    const orgId = (process.env.SELLERBUNKER_API_ORG_ID ?? '').trim();
+    if (!orgId) {
+      throw new BadRequestException('SELLERBUNKER_API_ORG_ID is required');
+    }
+    const market = resolveKeepaMarketplace(dto.marketplace);
+    const asins = [...new Set(dto.asins.map((a) => a.trim().toUpperCase()))];
+    const keepaRes = await this.keepa.fetchProducts({
+      asins,
+      domainId: market.domainId,
+      days: 180,
+      statsDays: 180,
+    });
+    const byAsin = new Map(
+      (keepaRes.products ?? [])
+        .filter((p) => p?.asin)
+        .map((p) => [String(p.asin).trim().toUpperCase(), p]),
+    );
+    return {
+      marketplace: market.marketplace,
+      domainId: market.domainId,
+      currency: market.currency,
+      tokensLeft: keepaRes.tokensLeft ?? null,
+      tokensConsumed: keepaRes.tokensConsumed ?? null,
+      products: asins.map((asin) => {
+        const product = byAsin.get(asin);
+        if (!product) return missingKeepaProduct(asin);
+        return summarizeKeepaProduct(product, market.domainId);
+      }),
+    };
   }
 
   /**
