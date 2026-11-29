@@ -872,7 +872,7 @@ function HomeInner() {
           label: "Profit",
           value: showProfitNumbers ? formatCurrency(profit, effectiveCurrency, 2) : "—",
           percentage: showProfitNumbers ? Math.round(displaySummary.profitMargin * 100) : 0,
-          color: "#fbbf24",
+          color: "#c9962a",
           fullRing: true,
           centerLine1: showProfitNumbers ? formatCurrency(profit, effectiveCurrency, 2) : "—",
           centerLine2: showProfitNumbers ? `${(displaySummary.profitMargin * 100).toFixed(1)}%` : "—",
@@ -883,7 +883,7 @@ function HomeInner() {
           label: "Sales",
           value: formatCurrency(displaySummary.revenue, effectiveCurrency, 2),
           percentage: 0,
-          color: "#7dd3fc",
+          color: "#6aa8c4",
           fullRing: true,
           hidePercentage: true,
           centerLine1: formatCurrency(displaySummary.revenue, effectiveCurrency, 2),
@@ -895,7 +895,7 @@ function HomeInner() {
           label: "Units",
           value: displaySummary.unitsSold.toLocaleString(),
           percentage: 0,
-          color: "#2dd4bf",
+          color: "#3d9a8c",
           fullRing: true,
           hidePercentage: true,
           centerLine1: displaySummary.unitsSold.toLocaleString(),
@@ -907,7 +907,7 @@ function HomeInner() {
           label: "ROI",
           value: hasCostData ? `${Math.round(roiPct)}%` : "—",
           percentage: hasCostData ? Math.min(100, Math.round(roiPct)) : 0,
-          color: "#e879f9",
+          color: "#b57ab8",
           fullRing: true,
           hidePercentage: !hasCostData,
           centerLine1: hasCostData ? `${Math.round(roiPct)}%` : "—",
@@ -2318,7 +2318,7 @@ function ProfitAndLoss({
   );
 }
 
-type StockCostStage = { qty: number; cost: number };
+type StockCostStage = { qty: number; cost: number; profit?: number };
 
 type StockCostPipelineData = {
   currency: string;
@@ -2327,6 +2327,7 @@ type StockCostPipelineData = {
   stockSent: StockCostStage;
   availableStock: StockCostStage;
   totalCost: number;
+  totalProfit?: number;
 };
 
 type StockCostPipelineProps = {
@@ -2336,7 +2337,7 @@ type StockCostPipelineProps = {
   currency: string;
 };
 
-const STOCK_COST_CLIENT_CACHE_PREFIX = "sb:stock-cost-pipeline:v1";
+const STOCK_COST_CLIENT_CACHE_PREFIX = "sb:stock-cost-pipeline:v2";
 
 function stockCostClientCacheKey(marketplaceId: string | null | undefined) {
   return `${STOCK_COST_CLIENT_CACHE_PREFIX}:${marketplaceId?.trim() || "all"}`;
@@ -2482,7 +2483,55 @@ function StockCostPipeline({
     },
   ];
 
+  const stageProfit = (stage: StockCostStage | undefined) =>
+    stage?.profit != null && Number.isFinite(stage.profit) ? stage.profit : 0;
+  const totalProfit =
+    data?.totalProfit != null && Number.isFinite(data.totalProfit)
+      ? data.totalProfit
+      : tiles.reduce((sum, t) => sum + stageProfit(t.stage), 0);
+  const profitTone = (n: number) =>
+    n > 0 ? "text-emerald-700 dark:text-emerald-300" : n < 0 ? "text-rose-700 dark:text-rose-300" : "text-[var(--foreground)]";
+
   return (
+    <div className="flex w-full flex-col gap-3">
+    <div className="flex w-full flex-col overflow-hidden rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/15 via-[var(--surface)] to-amber-400/10 p-3 ring-1 ring-emerald-500/20 sm:p-4">
+      <div className="mb-3 flex items-end justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-800 dark:text-emerald-300">
+            Expected profit
+          </p>
+          <p className={`mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${profitTone(totalProfit)}`}>
+            {loading && !data ? "—" : formatCurrency(totalProfit, cur, 2)}
+          </p>
+        </div>
+        <p className="max-w-[11rem] text-right text-[10px] leading-snug text-[var(--muted-foreground)]">
+          If the whole pipeline sold today
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {tiles.map(({ key, label, stage, tileClass, labelClass }) => {
+          const profit = stageProfit(stage);
+          return (
+            <div
+              key={`profit-${key}`}
+              className={`flex min-h-[5.25rem] flex-col justify-between rounded-lg border p-2.5 ${tileClass}`}
+            >
+              <p className={`text-[9px] font-semibold uppercase leading-tight tracking-wider sm:text-[10px] ${labelClass}`}>
+                {label}
+              </p>
+              <div>
+                <p className={`text-lg font-bold tabular-nums leading-tight sm:text-xl ${profitTone(profit)}`}>
+                  {loading && !data ? "—" : formatCurrency(profit, cur, 2)}
+                </p>
+                <p className="mt-0.5 text-[9px] font-medium tabular-nums text-[var(--muted-foreground)]">
+                  {stage ? `${stage.qty.toLocaleString()} units` : "0 units"}
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
     <div className="flex w-full flex-col rounded-xl bg-[var(--surface)] p-3 ring-1 ring-[var(--surface-border)] sm:p-4">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--foreground)] sm:text-sm sm:tracking-[0.2em]">
@@ -2530,6 +2579,7 @@ function StockCostPipeline({
           </div>
         ))}
       </div>
+    </div>
     </div>
   );
 }
@@ -3715,9 +3765,18 @@ function DonutCard({
       <div className="relative mx-auto flex aspect-square w-full min-w-[7.75rem] max-w-[11rem] items-center justify-center sm:max-w-[11.5rem]">
         <svg
           viewBox="0 0 120 120"
-          className="h-full w-full -rotate-90"
+          className="h-full w-full -rotate-90 overflow-visible"
           aria-hidden
         >
+          <defs>
+            <filter id={`ring-glow-${label}`} x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="1.6" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
           <circle
             cx="60"
             cy="60"
@@ -3725,7 +3784,7 @@ function DonutCard({
             stroke={trackColor}
             strokeWidth={strokeWidth}
             fill="none"
-            opacity={0.4}
+            opacity={0.28}
           />
           <circle
             cx="60"
@@ -3734,12 +3793,13 @@ function DonutCard({
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"
+            strokeOpacity={0.82}
             fill="none"
+            filter={`url(#ring-glow-${label})`}
             style={{
               strokeDasharray: `${circumference} ${circumference}`,
               strokeDashoffset: offset,
               transition: "stroke-dashoffset 0.5s ease-out",
-              filter: `drop-shadow(0 0 3px ${color}) drop-shadow(0 0 8px ${color})`,
             }}
           />
         </svg>
