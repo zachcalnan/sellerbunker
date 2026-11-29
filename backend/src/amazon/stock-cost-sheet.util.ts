@@ -624,23 +624,35 @@ export function planHomePrepSentUpdatesFromShipments(opts: {
   const updates: HomePrepSentUpdate[] = [];
   const seenRows = new Set<number>();
 
+  /** Qty already marked sent / Complete / protected — subtract from shipped budget. */
+  const alreadySentByAsin = new Map<string, number>();
   const byAsin = new Map<string, SheetCostLine[]>();
   for (const line of opts.purchaseDelivered) {
-    if (line.finalComplete) continue; // sold-through — Final→sent backfill owns these
-    if (isPurchaseSheetFinalProtected(line.finalRaw)) continue;
-    if (line.homePrep === 'sent') continue; // already marked
     const asin = line.asin.trim().toUpperCase();
     if (!asin) continue;
+    if (
+      line.finalComplete ||
+      isPurchaseSheetFinalProtected(line.finalRaw) ||
+      line.homePrep === 'sent'
+    ) {
+      alreadySentByAsin.set(
+        asin,
+        (alreadySentByAsin.get(asin) ?? 0) + line.qty,
+      );
+      continue;
+    }
     const list = byAsin.get(asin) ?? [];
     list.push(line);
     byAsin.set(asin, list);
   }
 
   for (const [asin, lines] of byAsin) {
-    let remaining = Math.max(
+    const shipped = Math.max(
       0,
       Math.floor(opts.shippedByAsin.get(asin) ?? 0),
     );
+    const already = Math.max(0, Math.floor(alreadySentByAsin.get(asin) ?? 0));
+    let remaining = Math.max(0, shipped - already);
     if (!(remaining > 0)) continue;
 
     const ordered = [...lines].sort((a, b) => {
@@ -740,14 +752,25 @@ export function planFinalCompleteUpdatesFromSold(opts: {
   const seenRows = new Set<number>();
 
   type OpenLine = SheetCostLine & { claimed: boolean };
+  const alreadyCompleteByAsin = new Map<string, number>();
   const byAsin = new Map<string, OpenLine[]>();
   for (const line of opts.purchaseDelivered) {
-    if (line.finalComplete) continue;
-    if (isPurchaseSheetFinalProtected(line.finalRaw)) continue;
-    // Only units that made it into Amazon (sent) can be sold-through.
-    if (line.homePrep !== 'sent') continue;
     const asin = line.asin.trim().toUpperCase();
     if (!asin) continue;
+    // Sold-through Complete / Returned / protected already consume sold budget.
+    if (
+      line.finalComplete ||
+      isPurchaseSheetFinalReturned(line.finalRaw) ||
+      isPurchaseSheetFinalProtected(line.finalRaw)
+    ) {
+      alreadyCompleteByAsin.set(
+        asin,
+        (alreadyCompleteByAsin.get(asin) ?? 0) + line.qty,
+      );
+      continue;
+    }
+    // Only units that made it into Amazon (sent) can be sold-through.
+    if (line.homePrep !== 'sent') continue;
     const list = byAsin.get(asin) ?? [];
     list.push({ ...line, claimed: false });
     byAsin.set(asin, list);
@@ -775,7 +798,12 @@ export function planFinalCompleteUpdatesFromSold(opts: {
   };
 
   for (const [asin, lines] of byAsin) {
-    let remaining = Math.max(0, Math.floor(opts.soldByAsin.get(asin) ?? 0));
+    const sold = Math.max(0, Math.floor(opts.soldByAsin.get(asin) ?? 0));
+    const already = Math.max(
+      0,
+      Math.floor(alreadyCompleteByAsin.get(asin) ?? 0),
+    );
+    let remaining = Math.max(0, sold - already);
     if (!(remaining > 0)) continue;
 
     const open = [...lines].sort(sortOldest);

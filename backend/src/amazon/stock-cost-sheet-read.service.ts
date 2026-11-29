@@ -17,6 +17,7 @@ import {
   planFinalCompleteUpdatesFromSold,
   planFinalReturnedUpdatesFromReturns,
   planFinalStatusFormatUpdatesFromValues,
+  isPurchaseSheetFinalProtected,
   isPurchaseSheetHomePrepSent,
   planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromFinalSoldValues,
@@ -716,6 +717,28 @@ export class StockCostSheetReadService {
             homePrepColIndex0,
             shippedByAsin: shipped,
           });
+
+          // If Home/Prep is already sent but a separate To Amazon column is
+          // blank, still write "sent" there (user-facing column).
+          if (toAmazonColIndex0 >= 0) {
+            const seen = new Set(sentUpdates.map((u) => u.sheetRow));
+            for (const line of parsedPurchase.delivered) {
+              if (seen.has(line.sheetRow)) continue;
+              if (line.homePrep !== 'sent') continue;
+              if (line.finalComplete) continue;
+              if (isPurchaseSheetFinalProtected(line.finalRaw)) continue;
+              const row = purchaseValues[line.sheetRow - 1] ?? [];
+              if (isPurchaseSheetHomePrepSent(row[toAmazonColIndex0])) continue;
+              seen.add(line.sheetRow);
+              sentUpdates.push({
+                sheetRow: line.sheetRow,
+                homePrepColIndex0,
+                asin: line.asin,
+                orderRef: line.orderRef,
+                qty: line.qty,
+              });
+            }
+          }
 
           if (sentUpdates.length > 0) {
             await this.writeHomePrepSentCells({

@@ -494,7 +494,8 @@ describe('stock-cost-sheet.util', () => {
       purchaseDelivered: purchase.delivered,
       homePrepColIndex0: 5,
       shippedByAsin: new Map([
-        ['B0A', 5], // covers oldest open row (4) then starts next
+        // 5 shipped − 2 already-sent (O3) = 3 left → covers oldest open O1 (4)
+        ['B0A', 5],
         ['B0B', 0],
         ['B0C', 99], // not delivered — ignored
       ]),
@@ -502,11 +503,33 @@ describe('stock-cost-sheet.util', () => {
 
     expect(updates.map((u) => u.sheetRow).sort((a, b) => a - b)).toEqual([
       2, // O1 PREP CENTER
-      3, // O2 HOME (remaining shipped after O1)
     ]);
     expect(updates.every((u) => u.homePrepColIndex0 === 5)).toBe(true);
+    expect(updates.find((u) => u.sheetRow === 3)).toBeUndefined(); // not enough after O3
     expect(updates.find((u) => u.sheetRow === 4)).toBeUndefined(); // already sent
     expect(updates.find((u) => u.asin === 'B0B')).toBeUndefined();
+  });
+
+  it('Home/Prep=sent subtracts already-sent qty from shipment budget (FIFO)', () => {
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+      ],
+      ['1/11/2026', 'B0A', 'O1', '4', '£5', 'sent', 'Yes'],
+      ['2/11/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes'],
+    ]);
+    const updates = planHomePrepSentUpdatesFromShipments({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      shippedByAsin: new Map([['B0A', 4]]), // only covers already-sent O1
+    });
+    expect(updates).toEqual([]); // must not steal onto O2
   });
 
   it('Home/Prep=sent planning is idempotent when all covered rows are sent', () => {
@@ -601,7 +624,8 @@ describe('stock-cost-sheet.util', () => {
       purchaseDelivered: purchase.delivered,
       finalColIndex0: 7,
       soldByAsin: new Map([
-        ['B0A', 5], // covers O1 (4) then starts O2
+        // 5 sold − 2 already Complete (O3) = 3 → covers O1 (4) only
+        ['B0A', 5],
         ['B0B', 99],
         ['B0C', 99],
       ]),
@@ -609,12 +633,35 @@ describe('stock-cost-sheet.util', () => {
 
     expect(updates.map((u) => u.sheetRow).sort((a, b) => a - b)).toEqual([
       2, // O1
-      3, // O2
     ]);
     expect(updates.every((u) => u.finalColIndex0 === 7)).toBe(true);
+    expect(updates.find((u) => u.sheetRow === 3)).toBeUndefined(); // budget used by O3
     expect(updates.find((u) => u.sheetRow === 4)).toBeUndefined(); // already Complete
     expect(updates.find((u) => u.asin === 'B0B')).toBeUndefined(); // not sent
     expect(updates.find((u) => u.asin === 'B0C')).toBeUndefined(); // protected
+  });
+
+  it('Final=Complete subtracts already-Complete qty from sold budget (FIFO)', () => {
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['1/11/2026', 'B0A', 'O1', '4', '£5', 'sent', 'Yes', 'Complete'],
+      ['2/11/2026', 'B0A', 'O2', '6', '£5', 'sent', 'Yes', ''],
+    ]);
+    const updates = planFinalCompleteUpdatesFromSold({
+      purchaseDelivered: purchase.delivered,
+      finalColIndex0: 7,
+      soldByAsin: new Map([['B0A', 4]]),
+    });
+    expect(updates).toEqual([]); // must not mark O2 when sold only covers O1
   });
 
   it('Final=Complete planning is idempotent when sold rows already Complete', () => {

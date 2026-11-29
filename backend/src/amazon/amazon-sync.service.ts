@@ -232,7 +232,9 @@ export class AmazonSyncService implements OnModuleInit {
       'purchase-sheet-stage-sync',
       {},
       {
-        priority: 8,
+        // Ahead of listing-price-refresh-hot (priority 5) so sheet writes are not
+        // starved behind multi-org SP-API listing sweeps.
+        priority: 4,
         repeat: { every: purchaseSheetStageEveryMs },
         jobId: 'purchase-sheet-stage-sync',
       },

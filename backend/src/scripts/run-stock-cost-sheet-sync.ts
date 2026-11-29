@@ -1,8 +1,7 @@
 /**
- * One-off: force CURRENT ORDERS sheet stage sync.
+ * One-off: force CURRENT ORDERS sheet stage sync for the sheet-owner org.
  * - Home/Prep / To Amazon → sent from FBA shipment evidence (SHIPPED+)
  * - Final → Complete from fulfilled sales (ASIN FIFO on sent rows)
- * - Delivered / Returned / sold⇒sent backfill / Final colors
  *
  * Usage (from `backend/` or inside the API container):
  *   npx ts-node -r dotenv/config -r tsconfig-paths/register src/scripts/run-stock-cost-sheet-sync.ts
@@ -10,15 +9,20 @@
  * Optional env:
  *   SYNC_SHEET_ORG_ID=<uuid>
  *   SYNC_SHEET_USER_ID=<uuid>
+ *   PURCHASE_SHEET_STAGE_SYNC_EMAIL=<email> (default: rugby allowlist)
  */
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
 import { AmazonService } from '../amazon/amazon.service';
+import { AMAZON_EXTENDED_ORDER_HISTORY_EMAIL } from '../amazon/amazon-extended-sync.constants';
 import { PrismaService } from '../prisma/prisma.service';
 
 async function main() {
   const orgId = process.env.SYNC_SHEET_ORG_ID?.trim();
   const userId = process.env.SYNC_SHEET_USER_ID?.trim();
+  const email =
+    process.env.PURCHASE_SHEET_STAGE_SYNC_EMAIL?.trim() ||
+    AMAZON_EXTENDED_ORDER_HISTORY_EMAIL;
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn', 'log'],
@@ -36,13 +40,15 @@ async function main() {
       targetOrgId = m?.orgId ?? null;
     }
     if (!targetOrgId) {
-      const acct = await prisma.sellerAccount.findFirst({
-        where: { marketplace: 'amazon', isActive: true },
-        select: { userId: true },
+      const user = await prisma.user.findFirst({
+        where: { email: { equals: email, mode: 'insensitive' } },
+        select: { id: true, activeOrgId: true },
       });
-      if (acct) {
+      if (user?.activeOrgId) {
+        targetOrgId = user.activeOrgId;
+      } else if (user) {
         const m = await prisma.organizationMembership.findFirst({
-          where: { userId: acct.userId },
+          where: { userId: user.id },
           select: { orgId: true },
         });
         targetOrgId = m?.orgId ?? null;
@@ -50,7 +56,9 @@ async function main() {
     }
 
     if (!targetOrgId) {
-      console.error('No org resolved — set SYNC_SHEET_ORG_ID or SYNC_SHEET_USER_ID');
+      console.error(
+        `No org resolved — set SYNC_SHEET_ORG_ID or ensure ${email} exists`,
+      );
       process.exitCode = 1;
       return;
     }
