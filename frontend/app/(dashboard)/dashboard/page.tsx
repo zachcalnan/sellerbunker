@@ -2512,7 +2512,7 @@ function StockCostPipeline({
             <p className={`text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${totalProfit < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
               {loading && !data ? "—" : formatCurrency(totalProfit, cur, 2)}
             </p>
-            <p className={`text-xl font-bold tabular-nums leading-none sm:text-2xl ${totalRoiPct != null && totalRoiPct < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
+            <p className={`text-xl font-bold tabular-nums leading-none sm:text-2xl ${totalRoiPct != null && totalRoiPct < 0 ? "text-rose-700 dark:text-rose-300" : "text-amber-700 dark:text-amber-300"}`}>
               {loading && !data ? "" : totalRoiPct == null ? "—" : `${totalRoiPct.toFixed(1)}% ROI`}
             </p>
           </div>
