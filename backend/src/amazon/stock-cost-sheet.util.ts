@@ -1172,6 +1172,18 @@ export type SheetAwareSkuInput = {
   inboundQty: number;
   /** Product.costOfGoods for Amazon stages. */
   unitCost: number;
+  /** Live Seller Central price (repricer). Used for sent + available profit. */
+  listedPrice?: number | null;
+  /** Estimated Amazon fee per unit at the listed price. */
+  feePerUnit?: number | null;
+};
+
+export type StageSalePrice = {
+  /** Repricer hypothetical for stock not yet at Amazon. */
+  hypothetical: number | null;
+  /** Live list price fallback when no hypothetical has been saved yet. */
+  listed: number | null;
+  feePerUnit: number | null;
 };
 
 export type SheetAwarePipelineResult = {
@@ -1183,7 +1195,12 @@ export type SheetAwarePipelineResult = {
   stockSentCost: number;
   availableStockQty: number;
   availableStockCost: number;
+  stockPurchasedProfit: number;
+  stockForPrepProfit: number;
+  stockSentProfit: number;
+  availableStockProfit: number;
   totalCost: number;
+  totalProfit: number;
   missingCogsQty: number;
 };
 
@@ -1194,18 +1211,32 @@ export type SheetAwarePipelineResult = {
  *    explained by sheet-sent rows: max(0, arrived − max(0, held − sheetSent))
  * 3) Purchased = Delivered ≠ Yes purchase-sheet rows
  */
+function stageUnitProfit(
+  salePrice: number | null | undefined,
+  unitCost: number,
+  feePerUnit: number | null | undefined,
+): number | null {
+  if (salePrice == null || !(salePrice > 0) || !(unitCost > 0)) return null;
+  const fee = feePerUnit != null && Number.isFinite(feePerUnit) && feePerUnit > 0 ? feePerUnit : 0;
+  return salePrice - unitCost - fee;
+}
+
 export function sumSheetAwareStockCostPipeline(opts: {
   skuRows: SheetAwareSkuInput[];
   purchasedByAsin: Map<string, AsinQtyCost>;
   arrivedByAsin: Map<string, AsinQtyCost>;
   /** Delivered=Yes rows already marked Home/Prep=sent (qty by ASIN). */
   sheetSentByAsin?: Map<string, number>;
+  /** Hypothetical / listed sale price for pre-Amazon stages, keyed by ASIN. */
+  saleByAsin?: Map<string, StageSalePrice>;
 }): SheetAwarePipelineResult {
   const amazonHeldByAsin = new Map<string, number>();
   let stockSentQty = 0;
   let stockSentCost = 0;
   let availableStockQty = 0;
   let availableStockCost = 0;
+  let stockSentProfit = 0;
+  let availableStockProfit = 0;
   let missingCogsQty = 0;
 
   for (const row of opts.skuRows) {
@@ -1217,6 +1248,11 @@ export function sumSheetAwareStockCostPipeline(opts: {
     if (unit > 0) {
       availableStockCost = round2(availableStockCost + available * unit);
       stockSentCost = round2(stockSentCost + inbound * unit);
+      const unitProfit = stageUnitProfit(row.listedPrice, unit, row.feePerUnit);
+      if (unitProfit != null) {
+        availableStockProfit = round2(availableStockProfit + available * unitProfit);
+        stockSentProfit = round2(stockSentProfit + inbound * unitProfit);
+      }
     } else if (available + inbound > 0) {
       missingCogsQty += available + inbound;
     }
@@ -1231,14 +1267,26 @@ export function sumSheetAwareStockCostPipeline(opts: {
 
   let stockPurchasedQty = 0;
   let stockPurchasedCost = 0;
-  for (const agg of opts.purchasedByAsin.values()) {
+  let stockPurchasedProfit = 0;
+  for (const [asin, agg] of opts.purchasedByAsin) {
     stockPurchasedQty += agg.qty;
     stockPurchasedCost = round2(stockPurchasedCost + agg.cost);
     if (!(agg.cost > 0) && agg.qty > 0) missingCogsQty += agg.qty;
+    const avgUnit = agg.qty > 0 && agg.cost > 0 ? agg.cost / agg.qty : 0;
+    const sale = opts.saleByAsin?.get(asin);
+    const unitProfit = stageUnitProfit(
+      sale?.hypothetical ?? sale?.listed ?? null,
+      avgUnit,
+      sale?.feePerUnit,
+    );
+    if (unitProfit != null) {
+      stockPurchasedProfit = round2(stockPurchasedProfit + agg.qty * unitProfit);
+    }
   }
 
   let stockForPrepQty = 0;
   let stockForPrepCost = 0;
+  let stockForPrepProfit = 0;
   const asins = new Set<string>([
     ...opts.arrivedByAsin.keys(),
     ...amazonHeldByAsin.keys(),
@@ -1261,10 +1309,26 @@ export function sumSheetAwareStockCostPipeline(opts: {
           : 0;
     if (avgUnit > 0) {
       stockForPrepCost = round2(stockForPrepCost + prepQty * avgUnit);
+      const sale = opts.saleByAsin?.get(asin);
+      const unitProfit = stageUnitProfit(
+        sale?.hypothetical ?? sale?.listed ?? null,
+        avgUnit,
+        sale?.feePerUnit,
+      );
+      if (unitProfit != null) {
+        stockForPrepProfit = round2(stockForPrepProfit + prepQty * unitProfit);
+      }
     } else {
       missingCogsQty += prepQty;
     }
   }
+
+  const totalCost = round2(
+    stockPurchasedCost + stockForPrepCost + stockSentCost + availableStockCost,
+  );
+  const totalProfit = round2(
+    stockPurchasedProfit + stockForPrepProfit + stockSentProfit + availableStockProfit,
+  );
 
   return {
     stockPurchasedQty,
@@ -1275,12 +1339,12 @@ export function sumSheetAwareStockCostPipeline(opts: {
     stockSentCost,
     availableStockQty,
     availableStockCost,
-    totalCost: round2(
-      stockPurchasedCost +
-        stockForPrepCost +
-        stockSentCost +
-        availableStockCost,
-    ),
+    stockPurchasedProfit,
+    stockForPrepProfit,
+    stockSentProfit,
+    availableStockProfit,
+    totalCost,
+    totalProfit,
     missingCogsQty,
   };
 }

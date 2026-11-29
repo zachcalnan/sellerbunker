@@ -133,7 +133,7 @@ const PRISMA_RETURNED_AMAZON_ORDER_STATUSES: string[] = [
 ];
 
 /** Dashboard stock-cost tiles: serve last-good Redis snapshot; soft-revalidate. */
-const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v1';
+const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v2';
 const STOCK_COST_RESPONSE_HARD_TTL_SEC = 30 * 60;
 const STOCK_COST_RESPONSE_SOFT_TTL_MS = 45 * 1000;
 const STOCK_COST_RESPONSE_REFRESH_LOCK_PREFIX =
@@ -142,13 +142,16 @@ const STOCK_COST_RESPONSE_REFRESH_LOCK_SEC = 120;
 
 type OrderSalesExclusionKind = 'cancelled' | 'returned' | 'unfulfillable';
 
+type StockCostStage = { qty: number; cost: number; profit: number };
+
 type StockCostPipelineResponse = {
   currency: string;
-  stockPurchased: { qty: number; cost: number };
-  stockForPrep: { qty: number; cost: number };
-  stockSent: { qty: number; cost: number };
-  availableStock: { qty: number; cost: number };
+  stockPurchased: StockCostStage;
+  stockForPrep: StockCostStage;
+  stockSent: StockCostStage;
+  availableStock: StockCostStage;
   totalCost: number;
+  totalProfit: number;
   note: string | null;
 };
 
@@ -4286,11 +4289,12 @@ export class AmazonService {
     const currency = this.resolveCurrencyFromMarketplace('GBP', marketplaceId);
     const empty: StockCostPipelineResponse = {
       currency,
-      stockPurchased: { qty: 0, cost: 0 },
-      stockForPrep: { qty: 0, cost: 0 },
-      stockSent: { qty: 0, cost: 0 },
-      availableStock: { qty: 0, cost: 0 },
+      stockPurchased: { qty: 0, cost: 0, profit: 0 },
+      stockForPrep: { qty: 0, cost: 0, profit: 0 },
+      stockSent: { qty: 0, cost: 0, profit: 0 },
+      availableStock: { qty: 0, cost: 0, profit: 0 },
       totalCost: 0,
+      totalProfit: 0,
       note: null,
     };
 
@@ -4332,6 +4336,11 @@ export class AmazonService {
       sku: string;
       asin: string | null;
       costOfGoods: unknown;
+      currentListedPrice: unknown;
+      hypotheticalListPrice: unknown;
+      estimatedAmazonFeePerUnit: unknown;
+      estimatedReferralFeePerUnit: unknown;
+      estimatedFbaFeePerUnit: unknown;
       updatedAt: Date;
       inventory: {
         availableQty: number;
@@ -4401,6 +4410,11 @@ export class AmazonService {
         sku: true,
         asin: true,
         costOfGoods: true,
+        currentListedPrice: true,
+        hypotheticalListPrice: true,
+        estimatedAmazonFeePerUnit: true,
+        estimatedReferralFeePerUnit: true,
+        estimatedFbaFeePerUnit: true,
         updatedAt: true,
         inventory: {
           select: {
@@ -4514,12 +4528,37 @@ export class AmazonService {
       return Math.max(0, Number(m.inboundQty) || 0);
     };
 
+    const feePerUnitOf = (product: ProductRow): number | null => {
+      const total =
+        product.estimatedAmazonFeePerUnit != null
+          ? Math.abs(toNum(product.estimatedAmazonFeePerUnit))
+          : 0;
+      if (total > 0) return total;
+      const ref =
+        product.estimatedReferralFeePerUnit != null
+          ? Math.abs(toNum(product.estimatedReferralFeePerUnit))
+          : 0;
+      const fba =
+        product.estimatedFbaFeePerUnit != null
+          ? Math.abs(toNum(product.estimatedFbaFeePerUnit))
+          : 0;
+      const parts = ref + fba;
+      return parts > 0 ? parts : null;
+    };
+
+    const saleByAsin = new Map<
+      string,
+      { hypothetical: number | null; listed: number | null; feePerUnit: number | null }
+    >();
+
     const skuRows: {
       sku: string;
       asin: string | null;
       availableQty: number;
       inboundQty: number;
       unitCost: number;
+      listedPrice: number | null;
+      feePerUnit: number | null;
     }[] = [];
     for (const [sku, product] of bySku) {
       let availableQty = 0;
@@ -4546,12 +4585,27 @@ export class AmazonService {
           );
         }
       }
+      const listed = toNum(product.currentListedPrice);
+      const hypo = toNum(product.hypotheticalListPrice);
+      const feePerUnit = feePerUnitOf(product);
+      const asinKey = (product.asin ?? '').trim().toUpperCase();
+      if (asinKey) {
+        const prev = saleByAsin.get(asinKey);
+        saleByAsin.set(asinKey, {
+          hypothetical:
+            hypo > 0 ? hypo : prev?.hypothetical && prev.hypothetical > 0 ? prev.hypothetical : null,
+          listed: listed > 0 ? listed : prev?.listed && prev.listed > 0 ? prev.listed : null,
+          feePerUnit: feePerUnit ?? prev?.feePerUnit ?? null,
+        });
+      }
       skuRows.push({
         sku,
         asin: product.asin,
         availableQty,
         inboundQty,
         unitCost: toNum(product.costOfGoods),
+        listedPrice: listed > 0 ? listed : null,
+        feePerUnit,
       });
     }
 
@@ -4612,6 +4666,7 @@ export class AmazonService {
       purchasedByAsin: sheet.purchasedByAsin,
       arrivedByAsin: sheet.arrivedByAsin,
       sheetSentByAsin: sheet.sheetSentByAsin,
+      saleByAsin,
     });
 
     // Optional DB fallback when sheets are unavailable (keeps widget usable).
@@ -4722,20 +4777,25 @@ export class AmazonService {
       stockPurchased: {
         qty: stockPurchasedQty,
         cost: stockPurchasedCost,
+        profit: sheetTotals.stockPurchasedProfit,
       },
       stockForPrep: {
         qty: stockForPrepQty,
         cost: stockForPrepCost,
+        profit: sheetTotals.stockForPrepProfit,
       },
       stockSent: {
         qty: sheetTotals.stockSentQty,
         cost: sheetTotals.stockSentCost,
+        profit: sheetTotals.stockSentProfit,
       },
       availableStock: {
         qty: sheetTotals.availableStockQty,
         cost: sheetTotals.availableStockCost,
+        profit: sheetTotals.availableStockProfit,
       },
       totalCost,
+      totalProfit: sheetTotals.totalProfit,
       note: null,
     };
   }

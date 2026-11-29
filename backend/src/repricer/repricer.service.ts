@@ -2089,6 +2089,7 @@ export class RepricerService {
             estimatedFbaFeePerUnit: true,
             estimatedDigitalServiceFeePerUnit: true,
             currentListedPrice: true,
+            hypotheticalListPriceUpdatedAt: true,
             feeEstimateRawJson: true,
             inventory: { select: { totalQty: true, availableQty: true } },
           },
@@ -2098,6 +2099,74 @@ export class RepricerService {
       orderBy: { createdAt: 'asc' },
       take: maxPerTick,
     });
+
+    const activeFallbackEarly = await (this.prisma as any).repricerRuleSet.findFirst({
+      where: { orgId, isActive: true },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    const hypoEveryMs = (() => {
+      const raw = Number(process.env.REPRICER_HYPOTHETICAL_EVERY_MS);
+      return Number.isFinite(raw) && raw > 0 ? raw : 3 * 60 * 60 * 1000;
+    })();
+    const hypoCutoff = new Date(Date.now() - hypoEveryMs);
+    const selectedIds = (selected ?? [])
+      .map((r: any) => String(r.product?.id ?? r.productId ?? ''))
+      .filter((id: string) => id.length > 0);
+    if (activeFallbackEarly) {
+      const userIds = await this.getOrgMemberUserIds(orgId);
+      if (userIds.length) {
+        const extras = await this.prisma.product.findMany({
+          where: {
+            userId: { in: userIds },
+            asin: { not: null },
+            sku: { not: '' },
+            currentListedPrice: { not: null },
+            costOfGoods: { not: null },
+            ...(selectedIds.length ? { id: { notIn: selectedIds } } : {}),
+            AND: [
+              {
+                OR: [
+                  { inventory: { is: null } },
+                  { inventory: { is: { totalQty: { lte: 0 }, availableQty: { lte: 0 } } } },
+                ],
+              },
+              {
+                OR: [
+                  { hypotheticalListPriceUpdatedAt: null },
+                  { hypotheticalListPriceUpdatedAt: { lt: hypoCutoff } },
+                ],
+              },
+            ],
+          },
+          select: {
+            id: true,
+            sku: true,
+            asin: true,
+            productType: true,
+            costOfGoods: true,
+            estimatedAmazonFeePerUnit: true,
+            estimatedReferralFeePerUnit: true,
+            estimatedFbaFeePerUnit: true,
+            estimatedDigitalServiceFeePerUnit: true,
+            currentListedPrice: true,
+            hypotheticalListPriceUpdatedAt: true,
+            feeEstimateRawJson: true,
+            inventory: { select: { totalQty: true, availableQty: true } },
+          },
+          take: 40,
+          orderBy: { hypotheticalListPriceUpdatedAt: { sort: 'asc', nulls: 'first' } },
+        });
+        for (const product of extras) {
+          selected.push({
+            productId: product.id,
+            product,
+            ruleSet: activeFallbackEarly,
+            shadowOnly: true,
+          });
+        }
+      }
+    }
 
     if (!selected?.length) {
       await this.touchRepricerEngineAt(orgId);
@@ -2369,14 +2438,29 @@ export class RepricerService {
       let skipMessageOverride: string | null = null;
       let usedOffers = false;
       let gateReason: string | null = null;
+      let shadowOnly = false;
       if (ruleExpired) {
         gateReason = 'rule_expired';
         message = 'No change: pricing rule end date has passed (rule paused).';
         nextPrice = current;
-      } else if (knownOutOfStock) {
-        gateReason = 'out_of_stock';
-        message = 'No change: out of stock — repricer only adjusts in-stock listings.';
-        nextPrice = current;
+      } else if (knownOutOfStock || Boolean((row as any).shadowOnly)) {
+        const hypoAtRaw = (row.product as any)?.hypotheticalListPriceUpdatedAt;
+        const hypoAt = hypoAtRaw ? new Date(hypoAtRaw) : null;
+        const hypoFresh =
+          hypoAt != null &&
+          !Number.isNaN(hypoAt.getTime()) &&
+          Date.now() - hypoAt.getTime() < hypoEveryMs;
+        if (hypoFresh && !(row as any).shadowOnly) {
+          gateReason = 'out_of_stock';
+          message = 'No change: out of stock — repricer only adjusts in-stock listings.';
+          nextPrice = current;
+        } else if (hypoFresh && (row as any).shadowOnly) {
+          gateReason = 'hypothetical_fresh';
+          message = 'Hypothetical price still fresh (no Amazon stock).';
+          nextPrice = current;
+        } else {
+          shadowOnly = true;
+        }
       } else if (!bounds) {
         message = this.isSuspiciousCogs(costRaw, current)
           ? 'Skipped: suspiciously low COGS for this SKU (fix COGS and retry).'
@@ -2623,6 +2707,7 @@ export class RepricerService {
         // Smart delay: hold off chasing a competitor's price DROP for a short window
         // (anti price-war). Upward moves are always allowed. Disabled if smartDelayEnabled is off.
         if (
+          !shadowOnly &&
           smartDelayEnabled &&
           !skipNoBuyBox &&
           nextPrice != null &&
@@ -2641,6 +2726,7 @@ export class RepricerService {
         // Cooldown: block flat/down moves. Allow upward raises when updated fees push the
         // min ROI / profit floor above the current list price (estimate or settled feedback).
         if (
+          !shadowOnly &&
           inCooldown &&
           !skipNoBuyBox &&
           nextPrice != null &&
@@ -2688,7 +2774,17 @@ export class RepricerService {
             ? 'fee_floor_raise'
             : `${strategy || 'bounds-only'}${refPrice != null ? `, ${refLabel}=${refPrice.toFixed(2)}` : ''}`;
           const isLive = opts?.dryRun === false;
-          if (isLive) {
+          if (shadowOnly) {
+            await this.prisma.product.update({
+              where: { id: p.id },
+              data: {
+                hypotheticalListPrice: nextPrice as any,
+                hypotheticalListPriceUpdatedAt: new Date(),
+              } as any,
+            });
+            message = `Hypothetical price saved at ${nextPrice.toFixed(2)} (no Amazon stock — listing not changed). (${detail})`;
+            gateReason = 'hypothetical';
+          } else if (isLive) {
             if (!creds || !sellerId) {
               logKind = 'error';
               message =
@@ -2753,8 +2849,20 @@ export class RepricerService {
             }
           }
         } else {
-          message = 'No change: current price already satisfies rules/bounds.';
+          message = shadowOnly
+            ? `Hypothetical price unchanged at ${current.toFixed(2)} (no Amazon stock — listing not changed).`
+            : 'No change: current price already satisfies rules/bounds.';
           nextPrice = current;
+          if (shadowOnly && p?.id) {
+            await this.prisma.product.update({
+              where: { id: p.id },
+              data: {
+                hypotheticalListPrice: current as any,
+                hypotheticalListPriceUpdatedAt: new Date(),
+              } as any,
+            });
+            gateReason = 'hypothetical';
+          }
         }
       }
 

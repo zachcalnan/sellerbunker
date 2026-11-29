@@ -291,6 +291,9 @@ model Product {
   estimatedAmazonFeeUpdatedAt DateTime?  @map("estimated_amazon_fee_updated_at")
   currentListedPrice         Decimal?    @map("current_listed_price") @db.Decimal(10, 2)
   currentListedPriceUpdatedAt DateTime?  @map("current_listed_price_updated_at")
+  /// Price the repricer would set if this SKU had no Amazon stock. Not pushed to Seller Central.
+  hypotheticalListPrice      Decimal?    @map("hypothetical_list_price") @db.Decimal(10, 2)
+  hypotheticalListPriceUpdatedAt DateTime? @map("hypothetical_list_price_updated_at")
   feeEstimateRawJson         Json?       @map("fee_estimate_raw_json")
   createdAt                  DateTime    @default(now()) @map("created_at")
   updatedAt                  DateTime    @updatedAt @map("updated_at")
