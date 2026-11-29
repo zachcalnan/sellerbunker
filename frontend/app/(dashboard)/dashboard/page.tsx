@@ -872,7 +872,7 @@ function HomeInner() {
           label: "Profit",
           value: showProfitNumbers ? formatCurrency(profit, effectiveCurrency, 2) : "—",
           percentage: showProfitNumbers ? Math.round(displaySummary.profitMargin * 100) : 0,
-          color: "#22C55E",
+          color: "#fbbf24",
           fullRing: true,
           centerLine1: showProfitNumbers ? formatCurrency(profit, effectiveCurrency, 2) : "—",
           centerLine2: showProfitNumbers ? `${(displaySummary.profitMargin * 100).toFixed(1)}%` : "—",
@@ -883,7 +883,7 @@ function HomeInner() {
           label: "Sales",
           value: formatCurrency(displaySummary.revenue, effectiveCurrency, 2),
           percentage: 0,
-          color: "#60A5FA",
+          color: "#7dd3fc",
           fullRing: true,
           hidePercentage: true,
           centerLine1: formatCurrency(displaySummary.revenue, effectiveCurrency, 2),
@@ -895,7 +895,7 @@ function HomeInner() {
           label: "Units",
           value: displaySummary.unitsSold.toLocaleString(),
           percentage: 0,
-          color: "#F59E0B",
+          color: "#2dd4bf",
           fullRing: true,
           hidePercentage: true,
           centerLine1: displaySummary.unitsSold.toLocaleString(),
@@ -907,7 +907,7 @@ function HomeInner() {
           label: "ROI",
           value: hasCostData ? `${Math.round(roiPct)}%` : "—",
           percentage: hasCostData ? Math.min(100, Math.round(roiPct)) : 0,
-          color: "#A78BFA",
+          color: "#e879f9",
           fullRing: true,
           hidePercentage: !hasCostData,
           centerLine1: hasCostData ? `${Math.round(roiPct)}%` : "—",
@@ -3739,6 +3739,7 @@ function DonutCard({
               strokeDasharray: `${circumference} ${circumference}`,
               strokeDashoffset: offset,
               transition: "stroke-dashoffset 0.5s ease-out",
+              filter: `drop-shadow(0 0 3px ${color}) drop-shadow(0 0 8px ${color})`,
             }}
           />
         </svg>
