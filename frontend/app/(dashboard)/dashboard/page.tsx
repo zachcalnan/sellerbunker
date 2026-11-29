@@ -2491,6 +2491,8 @@ function StockCostPipeline({
       : tiles.reduce((sum, t) => sum + stageProfit(t.stage), 0);
   const profitTone = (n: number) =>
     n > 0 ? "text-emerald-800 dark:text-emerald-400" : n < 0 ? "text-rose-700 dark:text-rose-300" : "text-[var(--foreground)]";
+  const totalCost = data?.totalCost != null && Number.isFinite(data.totalCost) ? data.totalCost : 0;
+  const totalRoiPct = totalCost > 0 ? (totalProfit / totalCost) * 100 : null;
   const profitLabels: Record<string, string> = {
     purchased: "Expected profit from stock purchased",
     prep: "Expected profit from stock for prep",
@@ -2506,9 +2508,14 @@ function StockCostPipeline({
           <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-800 dark:text-emerald-300">
             Expected profit
           </p>
-          <p className={`mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${totalProfit < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
-            {loading && !data ? "—" : formatCurrency(totalProfit, cur, 2)}
-          </p>
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <p className={`text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${totalProfit < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
+              {loading && !data ? "—" : formatCurrency(totalProfit, cur, 2)}
+            </p>
+            <p className={`text-xl font-bold tabular-nums leading-none sm:text-2xl ${totalRoiPct != null && totalRoiPct < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
+              {loading && !data ? "" : totalRoiPct == null ? "—" : `${totalRoiPct.toFixed(1)}% ROI`}
+            </p>
+          </div>
         </div>
         <p className="max-w-[11rem] text-right text-[10px] leading-snug text-[var(--muted-foreground)]">
           If the whole pipeline sold today
