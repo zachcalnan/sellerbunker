@@ -219,8 +219,27 @@ export class AmazonSyncService implements OnModuleInit {
       },
     );
 
+    // CURRENT ORDERS Home/Prep=sent + Final=Complete from DB shipment/sales
+    // evidence. ~hourly; cheap Sheets + Postgres (no SP-API).
+    const purchaseSheetStageEveryMs =
+      Number(process.env.PURCHASE_SHEET_STAGE_SYNC_EVERY_MS) || 60 * 60 * 1000;
+    await this.removeRepeatablesNamedExcept(
+      this.queue,
+      'purchase-sheet-stage-sync',
+      purchaseSheetStageEveryMs,
+    );
+    await this.queue.add(
+      'purchase-sheet-stage-sync',
+      {},
+      {
+        priority: 8,
+        repeat: { every: purchaseSheetStageEveryMs },
+        jobId: 'purchase-sheet-stage-sync',
+      },
+    );
+
     this.logger.log(
-      `Scheduled Amazon sync (ordersHot=${ordersHotEveryMs}ms, ordersFull=${ordersFullSyncCron}, inventory=${inventorySyncCron}, shipments=${shipmentsSyncCron}, titles=${titlesBackfillCron}, fees=${feeEstimateCron}, listingHot=${listingPriceHotEveryMs}ms, listingCold=${listingPriceColdCron}, sellingEligibility=${['1', 'true', 'yes'].includes(sellingEligibilityEnabled) ? sellingEligibilityCron : 'off'})`,
+      `Scheduled Amazon sync (ordersHot=${ordersHotEveryMs}ms, ordersFull=${ordersFullSyncCron}, inventory=${inventorySyncCron}, shipments=${shipmentsSyncCron}, titles=${titlesBackfillCron}, fees=${feeEstimateCron}, listingHot=${listingPriceHotEveryMs}ms, listingCold=${listingPriceColdCron}, sellingEligibility=${['1', 'true', 'yes'].includes(sellingEligibilityEnabled) ? sellingEligibilityCron : 'off'}, purchaseSheetStage=${purchaseSheetStageEveryMs}ms)`,
     );
   }
 

@@ -17,6 +17,7 @@ import {
   planFinalStatusFormatUpdates,
   planFinalStatusFormatUpdatesFromValues,
   planHomePrepSentUpdatesFromAmazonHeld,
+  planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromFinalSoldValues,
   PURCHASE_SHEET_COMPLETE_BG,
   PURCHASE_SHEET_COMPLETE_FG,
@@ -471,7 +472,7 @@ describe('stock-cost-sheet.util', () => {
     expect(updates).toEqual([]);
   });
 
-  it('plans Home/Prep=sent from Amazon held FIFO; skips already-sent', () => {
+  it('plans Home/Prep=sent from FBA shipment FIFO; skips already-sent', () => {
     const purchase = parsePurchaseSheetStageRows([
       [
         'Date',
@@ -489,10 +490,10 @@ describe('stock-cost-sheet.util', () => {
       ['1/11/2026', 'B0C', 'O5', '5', '£1', 'HOME', 'No'],
     ]);
 
-    const updates = planHomePrepSentUpdatesFromAmazonHeld({
+    const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
       homePrepColIndex0: 5,
-      amazonHeldByAsin: new Map([
+      shippedByAsin: new Map([
         ['B0A', 5], // covers oldest open row (4) then starts next
         ['B0B', 0],
         ['B0C', 99], // not delivered — ignored
@@ -501,7 +502,7 @@ describe('stock-cost-sheet.util', () => {
 
     expect(updates.map((u) => u.sheetRow).sort((a, b) => a - b)).toEqual([
       2, // O1 PREP CENTER
-      3, // O2 HOME (remaining held after O1)
+      3, // O2 HOME (remaining shipped after O1)
     ]);
     expect(updates.every((u) => u.homePrepColIndex0 === 5)).toBe(true);
     expect(updates.find((u) => u.sheetRow === 4)).toBeUndefined(); // already sent
@@ -509,7 +510,7 @@ describe('stock-cost-sheet.util', () => {
   });
 
   it('Home/Prep=sent planning is idempotent when all covered rows are sent', () => {
-    const updates = planHomePrepSentUpdatesFromAmazonHeld({
+    const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: [
         {
           asin: 'B0A',
@@ -524,12 +525,12 @@ describe('stock-cost-sheet.util', () => {
         },
       ],
       homePrepColIndex0: 5,
-      amazonHeldByAsin: new Map([['B0A', 10]]),
+      shippedByAsin: new Map([['B0A', 10]]),
     });
     expect(updates).toEqual([]);
   });
 
-  it('Home/Prep=sent uses held+sold so already-sold rows still get sent', () => {
+  it('Home/Prep=sent ignores sales alone — needs shipment evidence', () => {
     const purchase = parsePurchaseSheetStageRows([
       [
         'Date',
@@ -544,11 +545,35 @@ describe('stock-cost-sheet.util', () => {
       ['1/11/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
       ['2/11/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
     ]);
+    // Deprecated alias: soldByAsin must not expand coverage.
     const updates = planHomePrepSentUpdatesFromAmazonHeld({
       purchaseDelivered: purchase.delivered,
       homePrepColIndex0: 5,
       amazonHeldByAsin: new Map([['B0A', 0]]),
       soldByAsin: new Map([['B0A', 4]]),
+    });
+    expect(updates).toEqual([]);
+  });
+
+  it('Home/Prep=sent from shipments covers FIFO without sales', () => {
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['1/11/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
+      ['2/11/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
+    ]);
+    const updates = planHomePrepSentUpdatesFromShipments({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      shippedByAsin: new Map([['B0A', 4]]),
     });
     expect(updates.map((u) => u.sheetRow)).toEqual([2]); // oldest 4 units
   });

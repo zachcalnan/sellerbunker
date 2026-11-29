@@ -87,6 +87,7 @@ import {
 import {
   isFbaShipmentAwaitingCheckIn,
   isFbaShipmentDelayed,
+  isFbaShipmentSentIntoAmazon,
   resolveFbaShipmentLifecycle,
 } from './shipment-status.util';
 import { RepricerService } from '../repricer/repricer.service';
@@ -4058,6 +4059,218 @@ export class AmazonService {
   }
 
   /**
+   * Sum FBA inbound shipment item qty by ASIN for sellers who actually sent
+   * units (SHIPPED+ statuses). Used for purchase-sheet Home/Prep → sent.
+   * Resolves missing line ASINs via Product.sku when possible.
+   */
+  async buildShippedByAsinFromShipments(
+    userIds: string[],
+  ): Promise<Map<string, number>> {
+    const shippedByAsin = new Map<string, number>();
+    if (userIds.length === 0) return shippedByAsin;
+
+    const lines = await this.prisma.shipmentItemLine.findMany({
+      where: {
+        shipment: { userId: { in: userIds } },
+        OR: [{ quantityShipped: { gt: 0 } }, { quantityReceived: { gt: 0 } }],
+      },
+      select: {
+        asin: true,
+        sellerSku: true,
+        quantityShipped: true,
+        quantityReceived: true,
+        shipment: { select: { shipmentStatus: true } },
+      },
+    });
+
+    const skusNeedingAsin = new Set<string>();
+    for (const line of lines) {
+      if (!isFbaShipmentSentIntoAmazon(line.shipment.shipmentStatus)) continue;
+      const asin = (line.asin ?? '').trim();
+      if (!asin && line.sellerSku.trim()) {
+        skusNeedingAsin.add(line.sellerSku.trim());
+      }
+    }
+
+    const asinBySku = new Map<string, string>();
+    if (skusNeedingAsin.size > 0) {
+      const products = await this.prisma.product.findMany({
+        where: {
+          userId: { in: userIds },
+          sku: { in: [...skusNeedingAsin] },
+          asin: { not: null },
+        },
+        select: { sku: true, asin: true, updatedAt: true },
+        orderBy: { updatedAt: 'desc' },
+      });
+      for (const p of products) {
+        const sku = p.sku.trim();
+        const asin = (p.asin ?? '').trim().toUpperCase();
+        if (!sku || !asin || asinBySku.has(sku)) continue;
+        asinBySku.set(sku, asin);
+      }
+    }
+
+    for (const line of lines) {
+      if (!isFbaShipmentSentIntoAmazon(line.shipment.shipmentStatus)) continue;
+      let asin = (line.asin ?? '').trim().toUpperCase();
+      if (!asin) {
+        asin = asinBySku.get(line.sellerSku.trim()) ?? '';
+      }
+      if (!asin) continue;
+      const qty = Math.max(
+        0,
+        Math.floor(
+          Math.max(
+            Number(line.quantityShipped) || 0,
+            Number(line.quantityReceived) || 0,
+          ),
+        ),
+      );
+      if (!(qty > 0)) continue;
+      shippedByAsin.set(asin, (shippedByAsin.get(asin) ?? 0) + qty);
+    }
+
+    return shippedByAsin;
+  }
+
+  /**
+   * Force CURRENT ORDERS stage sync for one org: shipment→sent, sales→Complete
+   * (FIFO), returns, sold⇒sent backfill, Final colors. Cheap DB reads + Sheets
+   * writes; no SP-API. Used by the hourly job and one-shot backfill script.
+   */
+  async syncPurchaseSheetStagesForOrg(
+    orgId: string,
+    marketplaceId?: string,
+  ): Promise<{
+    sentUpdated: number;
+    completeUpdated: number;
+    returnedUpdated: number;
+    deliveredUpdated: number;
+    formatsUpdated: number;
+    errors: string[];
+    shippedAsinCount: number;
+    soldAsinCount: number;
+  }> {
+    const [aggUserIds, memberUserIds] = await Promise.all([
+      this.getOrgAmazonAggregateUserIds(orgId),
+      this.getOrgMemberUserIds(orgId),
+    ]);
+    const userIds = aggUserIds.length > 0 ? aggUserIds : memberUserIds;
+    if (userIds.length === 0) {
+      return {
+        sentUpdated: 0,
+        completeUpdated: 0,
+        returnedUpdated: 0,
+        deliveredUpdated: 0,
+        formatsUpdated: 0,
+        errors: ['No Amazon users for org'],
+        shippedAsinCount: 0,
+        soldAsinCount: 0,
+      };
+    }
+
+    const marketplaceFilter = this.resolveMarketplaceFilter(marketplaceId);
+    const [shippedByAsin, soldRows, returnedRows] = await Promise.all([
+      this.buildShippedByAsinFromShipments(userIds),
+      (this.prisma as any).orderItem
+        .groupBy({
+          by: ['asin'],
+          where: {
+            userId: { in: userIds },
+            asin: { not: null },
+            quantity: { gt: 0 },
+            marketplace: marketplaceFilter,
+            order: {
+              amazonOrderStatus: {
+                notIn: PRISMA_EXCLUDED_AMAZON_ORDER_STATUSES,
+              },
+            },
+          },
+          _sum: { quantity: true },
+        })
+        .catch(() => [] as unknown[]),
+      (this.prisma as any).orderItem
+        .groupBy({
+          by: ['asin'],
+          where: {
+            userId: { in: userIds },
+            asin: { not: null },
+            quantity: { gt: 0 },
+            marketplace: marketplaceFilter,
+            order: {
+              amazonOrderStatus: {
+                in: PRISMA_RETURNED_AMAZON_ORDER_STATUSES,
+              },
+            },
+          },
+          _sum: { quantity: true },
+        })
+        .catch(() => [] as unknown[]),
+    ]);
+
+    const soldByAsin = new Map<string, number>();
+    for (const r of soldRows as {
+      asin: string | null;
+      _sum: { quantity: number | null };
+    }[]) {
+      const asin = String(r.asin ?? '')
+        .trim()
+        .toUpperCase();
+      if (!asin) continue;
+      const qty = Math.max(0, Math.floor(Number(r._sum?.quantity) || 0));
+      if (!(qty > 0)) continue;
+      soldByAsin.set(asin, (soldByAsin.get(asin) ?? 0) + qty);
+    }
+    const returnedByAsin = new Map<string, number>();
+    for (const r of returnedRows as {
+      asin: string | null;
+      _sum: { quantity: number | null };
+    }[]) {
+      const asin = String(r.asin ?? '')
+        .trim()
+        .toUpperCase();
+      if (!asin) continue;
+      const qty = Math.max(0, Math.floor(Number(r._sum?.quantity) || 0));
+      if (!(qty > 0)) continue;
+      returnedByAsin.set(asin, (returnedByAsin.get(asin) ?? 0) + qty);
+    }
+
+    const sync =
+      await this.stockCostSheetRead.syncBlue30ReceivedToPurchaseDelivered({
+        force: true,
+        shippedByAsin,
+        soldByAsin,
+        returnedByAsin,
+      });
+
+    // Refresh pipeline cache so dashboard tiles match the sheet.
+    try {
+      await this.stockCostSheetRead.invalidatePipelineCache();
+      await this.getStockCostPipeline(orgId, marketplaceId, {
+        bypassCache: true,
+        awaitSheetSync: false,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Purchase-sheet stage sync: pipeline cache refresh failed (orgId=${orgId}): ${msg}`,
+      );
+    }
+
+    return {
+      sentUpdated: sync.sentUpdated,
+      completeUpdated: sync.completeUpdated,
+      returnedUpdated: sync.returnedUpdated,
+      deliveredUpdated: sync.updated,
+      formatsUpdated: sync.formatsUpdated,
+      errors: sync.errors,
+      shippedAsinCount: shippedByAsin.size,
+      soldAsinCount: soldByAsin.size,
+    };
+  }
+
+  /**
    * Full compute: DB inventory + sold/returned + sheet stage maps.
    * Sheet writes are not awaited on the dashboard path (SWR); scripts may
    * pass `awaitSheetSync: true`.
@@ -4339,6 +4552,7 @@ export class AmazonService {
       });
     }
 
+    // Inventory held is for prep clamping only — not for Home/Prep→sent.
     const amazonHeldByAsin = new Map<string, number>();
     for (const row of skuRows) {
       const asin = (row.asin ?? '').trim().toUpperCase();
@@ -4349,6 +4563,11 @@ export class AmazonService {
       if (!(held > 0)) continue;
       amazonHeldByAsin.set(asin, (amazonHeldByAsin.get(asin) ?? 0) + held);
     }
+
+    // FBA inbound shipment evidence — drives Home/Prep / To Amazon → sent.
+    const shippedByAsin = await this.buildShippedByAsinFromShipments(
+      productUserIds,
+    );
 
     // Fulfilled Amazon sales by ASIN — drives Final=Complete sheet sync.
     const soldByAsin = new Map<string, number>();
@@ -4380,7 +4599,7 @@ export class AmazonService {
     }
 
     const sheet = await this.stockCostSheetRead.getPurchasedAndArrivedByAsin({
-      amazonHeldByAsin,
+      shippedByAsin,
       soldByAsin,
       returnedByAsin,
       awaitSync: opts?.awaitSheetSync === true,

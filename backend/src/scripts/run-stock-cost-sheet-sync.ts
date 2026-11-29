@@ -1,6 +1,8 @@
 /**
- * One-off: force CURRENT ORDERS sheet stage sync (Delivered / Home/Prep=sent /
- * Final Complete+Returned / sold⇒sent backfill / Final colors).
+ * One-off: force CURRENT ORDERS sheet stage sync.
+ * - Home/Prep / To Amazon → sent from FBA shipment evidence (SHIPPED+)
+ * - Final → Complete from fulfilled sales (ASIN FIFO on sent rows)
+ * - Delivered / Returned / sold⇒sent backfill / Final colors
  *
  * Usage (from `backend/` or inside the API container):
  *   npx ts-node -r dotenv/config -r tsconfig-paths/register src/scripts/run-stock-cost-sheet-sync.ts
@@ -12,7 +14,6 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
 import { AmazonService } from '../amazon/amazon.service';
-import { StockCostSheetReadService } from '../amazon/stock-cost-sheet-read.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 async function main() {
@@ -25,7 +26,6 @@ async function main() {
   try {
     const prisma = app.get(PrismaService);
     const amazon = app.get(AmazonService);
-    const sheetRead = app.get(StockCostSheetReadService);
 
     let targetOrgId = orgId ?? null;
     if (!targetOrgId && userId) {
@@ -49,50 +49,36 @@ async function main() {
       }
     }
 
-    // Force sold→sent (+ format) first so the flip count is accurate.
-    console.log('Forcing CURRENT ORDERS sheet sync (sold⇒sent backfill)…');
-    const sync = await sheetRead.syncBlue30ReceivedToPurchaseDelivered({
-      force: true,
-    });
+    if (!targetOrgId) {
+      console.error('No org resolved — set SYNC_SHEET_ORG_ID or SYNC_SHEET_USER_ID');
+      process.exitCode = 1;
+      return;
+    }
+
+    console.log(
+      `Forcing CURRENT ORDERS stage sync for org ${targetOrgId} (shipment→sent, sales→Complete)…`,
+    );
+    const sync = await amazon.syncPurchaseSheetStagesForOrg(targetOrgId);
     console.log(
       JSON.stringify(
         {
-          attempted: sync.attempted,
-          skippedThrottle: sync.skippedThrottle,
-          deliveredUpdated: sync.updated,
+          orgId: targetOrgId,
+          deliveredUpdated: sync.deliveredUpdated,
           homePrepSentUpdated: sync.sentUpdated,
           completeUpdated: sync.completeUpdated,
           returnedUpdated: sync.returnedUpdated,
           formatsUpdated: sync.formatsUpdated,
+          shippedAsinCount: sync.shippedAsinCount,
+          soldAsinCount: sync.soldAsinCount,
           errors: sync.errors,
-          sentSheetRows: sync.sentUpdates.map((u) => u.sheetRow),
         },
         null,
         2,
       ),
     );
     console.log(
-      `Home/Prep cells flipped to sent (this force pass): ${sync.sentUpdated}`,
+      `Flipped: sent=${sync.sentUpdated} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated}`,
     );
-
-    // Full pipeline with held/sold maps (Complete/Returned FIFO + prep clamps).
-    // Bypass SWR caches so script totals reflect cells we just wrote.
-    if (targetOrgId) {
-      console.log(`Running stock-cost pipeline for org ${targetOrgId}…`);
-      await sheetRead.invalidatePipelineCache();
-      const pipeline = await amazon.getStockCostPipeline(targetOrgId, undefined, {
-        bypassCache: true,
-        awaitSheetSync: true,
-      });
-      console.log('Pipeline note:', pipeline.note);
-      console.log(
-        `stockPurchased=${pipeline.stockPurchased.qty} prep=${pipeline.stockForPrep.qty} sent=${pipeline.stockSent.qty} available=${pipeline.availableStock.qty}`,
-      );
-    } else {
-      console.log(
-        'No org resolved — skipped held/sold pipeline pass (sold⇒sent already forced).',
-      );
-    }
   } finally {
     await app.close();
   }

@@ -1,10 +1,20 @@
 import {
   isFbaShipmentAwaitingCheckIn,
   isFbaShipmentDelayed,
+  isFbaShipmentSentIntoAmazon,
   resolveFbaShipmentLifecycle,
 } from './shipment-status.util';
 
 describe('shipment-status.util', () => {
+  it('treats SHIPPED+ as sent-into-Amazon evidence', () => {
+    expect(isFbaShipmentSentIntoAmazon('WORKING')).toBe(false);
+    expect(isFbaShipmentSentIntoAmazon('READY_TO_SHIP')).toBe(false);
+    expect(isFbaShipmentSentIntoAmazon('CANCELLED')).toBe(false);
+    expect(isFbaShipmentSentIntoAmazon('SHIPPED')).toBe(true);
+    expect(isFbaShipmentSentIntoAmazon('in transit')).toBe(true);
+    expect(isFbaShipmentSentIntoAmazon('CLOSED')).toBe(true);
+  });
+
   it('maps inbound lifecycle labels including derived Available', () => {
     expect(
       resolveFbaShipmentLifecycle({

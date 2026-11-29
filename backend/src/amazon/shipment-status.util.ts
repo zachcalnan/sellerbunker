@@ -41,6 +41,20 @@ export const FBA_SHIPMENT_IN_FLIGHT_STATUSES = new Set([
   'IN_TRANSIT',
 ]);
 
+/**
+ * Statuses that mean units were actually sent into Amazon (not WORKING /
+ * READY_TO_SHIP planning, not cancelled). Used for purchase-sheet Home/Prep
+ * / To Amazon → "sent" evidence.
+ */
+export const FBA_SHIPMENT_SENT_INTO_AMAZON_STATUSES = new Set([
+  'SHIPPED',
+  'IN_TRANSIT',
+  'DELIVERED',
+  'CHECKED_IN',
+  'RECEIVING',
+  'CLOSED',
+]);
+
 export function normalizeFbaShipmentStatus(
   raw: string | null | undefined,
 ): string {
@@ -48,6 +62,15 @@ export function normalizeFbaShipmentStatus(
     .trim()
     .toUpperCase()
     .replace(/\s+/g, '_');
+}
+
+/** True when inbound shipment status shows units sent toward / into FBA. */
+export function isFbaShipmentSentIntoAmazon(
+  shipmentStatus: string | null | undefined,
+): boolean {
+  return FBA_SHIPMENT_SENT_INTO_AMAZON_STATUSES.has(
+    normalizeFbaShipmentStatus(shipmentStatus),
+  );
 }
 
 /**

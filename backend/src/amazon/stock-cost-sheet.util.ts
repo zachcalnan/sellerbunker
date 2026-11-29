@@ -7,11 +7,15 @@
  *                    available+inbound.
  *
  * Blue30 Quantity Received is NOT a second cost pile — it only drives a sync that
- * flips matching purchase-sheet Delivered → Yes. When Amazon held (available+inbound)
- * covers Delivered=Yes rows, Home/Prep is set to "sent" (middle / "to amazon" column).
- * When Amazon sales consume units, Final (next status column after Home/Prep) is set
- * to Complete. Sold-through Final=Complete/Returned rows must also be Home/Prep=sent
- * (sold ⇒ must have been sent) — backfilled independently of held FIFO.
+ * flips matching purchase-sheet Delivered → Yes.
+ *
+ * Home/Prep / To Amazon → "sent" only from FBA inbound shipment evidence
+ * (quantity shipped/received on SHIPPED+ shipments), FIFO by ASIN — not from
+ * generic inventory available+inbound.
+ *
+ * Final → Complete only from fulfilled Amazon sales, FIFO on sent rows.
+ * Sold-through Final=Complete/Returned rows may still backfill Home/Prep=sent
+ * for display consistency (sold ⇒ must have been sent).
  *
  * Exclusivity waterfall (caller): Available → Sent → Prep → Purchased.
  * Completed (sold-through) rows leave every stage — Available is Amazon inventory
@@ -602,18 +606,18 @@ export type FinalStatusFormatUpdate = {
 
 /**
  * Plan idempotent Home/Prep → "sent" writes for Delivered=Yes rows covered by
- * Amazon units that reached FBA: held (available+inbound) plus sold-through.
- * Sold is included so already-sold rows still get sent before Complete backfill.
+ * FBA inbound shipment evidence (qty shipped/received on SHIPPED+ shipments),
+ * ASIN FIFO oldest first.
+ * Does NOT use generic inventory available+inbound or sales alone.
  * Skips Final=Complete / Returned / protected rows (those are covered by
  * planHomePrepSentUpdatesFromFinalSoldValues — sold ⇒ must already be sent).
  * Does not touch £/Unit, Units, or Delivered.
  */
-export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
+export function planHomePrepSentUpdatesFromShipments(opts: {
   purchaseDelivered: SheetCostLine[];
   homePrepColIndex0: number;
-  amazonHeldByAsin: Map<string, number>;
-  /** Cumulative fulfilled sales by ASIN — expands coverage for sold-through backfill. */
-  soldByAsin?: Map<string, number>;
+  /** Units sent into Amazon per ASIN from FBA shipment item lines. */
+  shippedByAsin: Map<string, number>;
 }): HomePrepSentUpdate[] {
   if (opts.homePrepColIndex0 < 0) return [];
 
@@ -633,10 +637,10 @@ export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
   }
 
   for (const [asin, lines] of byAsin) {
-    const held = Math.max(0, Math.floor(opts.amazonHeldByAsin.get(asin) ?? 0));
-    const sold = Math.max(0, Math.floor(opts.soldByAsin?.get(asin) ?? 0));
-    // Units that reached Amazon = still held + already sold.
-    let remaining = held + sold;
+    let remaining = Math.max(
+      0,
+      Math.floor(opts.shippedByAsin.get(asin) ?? 0),
+    );
     if (!(remaining > 0)) continue;
 
     const ordered = [...lines].sort((a, b) => {
@@ -662,6 +666,25 @@ export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
   }
 
   return updates;
+}
+
+/**
+ * @deprecated Prefer planHomePrepSentUpdatesFromShipments (shipment evidence).
+ * Kept as a thin alias so older call sites / tests can pass shipped qty via
+ * `amazonHeldByAsin` until fully migrated.
+ */
+export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
+  purchaseDelivered: SheetCostLine[];
+  homePrepColIndex0: number;
+  amazonHeldByAsin: Map<string, number>;
+  /** Ignored — sales alone must not mark sent. */
+  soldByAsin?: Map<string, number>;
+}): HomePrepSentUpdate[] {
+  return planHomePrepSentUpdatesFromShipments({
+    purchaseDelivered: opts.purchaseDelivered,
+    homePrepColIndex0: opts.homePrepColIndex0,
+    shippedByAsin: opts.amazonHeldByAsin,
+  });
 }
 
 /**

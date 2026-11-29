@@ -18,7 +18,7 @@ import {
   planFinalReturnedUpdatesFromReturns,
   planFinalStatusFormatUpdatesFromValues,
   isPurchaseSheetHomePrepSent,
-  planHomePrepSentUpdatesFromAmazonHeld,
+  planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromFinalSoldValues,
   PURCHASE_SHEET_COMPLETE_VALUE,
   PURCHASE_SHEET_RETURNED_VALUE,
@@ -102,6 +102,12 @@ type CachedJsonMaps = {
 };
 
 type SheetReadOpts = {
+  /**
+   * Units sent into Amazon per ASIN from FBA inbound shipment item lines
+   * (SHIPPED+). Drives Home/Prep / To Amazon → "sent". Not inventory held.
+   */
+  shippedByAsin?: Map<string, number>;
+  /** @deprecated Use shippedByAsin — inventory held must not mark sent. */
   amazonHeldByAsin?: Map<string, number>;
   soldByAsin?: Map<string, number>;
   returnedByAsin?: Map<string, number>;
@@ -243,7 +249,7 @@ export class StockCostSheetReadService {
 
     try {
       const sync = await this.syncBlue30ReceivedToPurchaseDelivered({
-        amazonHeldByAsin: opts?.amazonHeldByAsin,
+        shippedByAsin: opts?.shippedByAsin ?? opts?.amazonHeldByAsin,
         soldByAsin: opts?.soldByAsin,
         returnedByAsin: opts?.returnedByAsin,
       });
@@ -256,6 +262,37 @@ export class StockCostSheetReadService {
         // ignore
       }
     }
+  }
+
+  /**
+   * Write Home/Prep=sent (and literal To Amazon when separate) for planned rows.
+   */
+  private async writeHomePrepSentCells(opts: {
+    tab: string;
+    purchaseValues: unknown[][];
+    homePrepColIndex0: number;
+    toAmazonColIndex0: number;
+    sentUpdates: HomePrepSentUpdate[];
+  }): Promise<void> {
+    if (opts.sentUpdates.length === 0 || opts.homePrepColIndex0 < 0) return;
+    const homeColLetter = colIndexToA1(opts.homePrepColIndex0);
+    const valueWrites: Array<{ range: string; values: string[][] }> =
+      opts.sentUpdates.map((u) => ({
+        range: `'${opts.tab}'!${homeColLetter}${u.sheetRow}`,
+        values: [[HOME_PREP_SENT_VALUE]],
+      }));
+    if (opts.toAmazonColIndex0 >= 0) {
+      const toAmzLetter = colIndexToA1(opts.toAmazonColIndex0);
+      for (const u of opts.sentUpdates) {
+        const row = opts.purchaseValues[u.sheetRow - 1] ?? [];
+        if (isPurchaseSheetHomePrepSent(row[opts.toAmazonColIndex0])) continue;
+        valueWrites.push({
+          range: `'${opts.tab}'!${toAmzLetter}${u.sheetRow}`,
+          values: [[HOME_PREP_SENT_VALUE]],
+        });
+      }
+    }
+    await this.sheets.batchUpdateValues(valueWrites);
   }
 
   /**
@@ -432,27 +469,13 @@ export class StockCostSheetReadService {
       return { sentUpdates, errors };
     }
 
-    const homeColLetter = colIndexToA1(opts.homePrepColIndex0);
-    const valueWrites: Array<{ range: string; values: string[][] }> =
-      sentUpdates.map((u) => ({
-        range: `'${opts.tab}'!${homeColLetter}${u.sheetRow}`,
-        values: [[HOME_PREP_SENT_VALUE]],
-      }));
-
-    // Separate literal To Amazon column (if present and distinct).
-    if (opts.toAmazonColIndex0 >= 0) {
-      const toAmzLetter = colIndexToA1(opts.toAmazonColIndex0);
-      for (const u of sentUpdates) {
-        const row = opts.purchaseValues[u.sheetRow - 1] ?? [];
-        if (isPurchaseSheetHomePrepSent(row[opts.toAmazonColIndex0])) continue;
-        valueWrites.push({
-          range: `'${opts.tab}'!${toAmzLetter}${u.sheetRow}`,
-          values: [[HOME_PREP_SENT_VALUE]],
-        });
-      }
-    }
-
-    await this.sheets.batchUpdateValues(valueWrites);
+    await this.writeHomePrepSentCells({
+      tab: opts.tab,
+      purchaseValues: opts.purchaseValues,
+      homePrepColIndex0: opts.homePrepColIndex0,
+      toAmazonColIndex0: opts.toAmazonColIndex0,
+      sentUpdates,
+    });
     this.logger.log(
       `Final→Home/Prep sent: set Home/Prep=${HOME_PREP_SENT_VALUE} on ${sentUpdates.length} CURRENT ORDERS row(s) (sold ⇒ sent)`,
     );
@@ -551,7 +574,7 @@ export class StockCostSheetReadService {
 
   /**
    * 1) Blue30 Quantity Received → CURRENT ORDERS Delivered=Yes
-   * 2) Amazon reached (held + sold) → Home/Prep = "sent" on covered Delivered rows
+   * 2) FBA shipment evidence → Home/Prep (+ To Amazon) = "sent" on covered rows
    * 3) Amazon fulfilled sales → Final = Complete on covered sent rows (green)
    * 4) Amazon returned/refunded → Final = Returned on covered Complete rows (red)
    * 5) Final Complete/Returned → Home/Prep=sent (sold ⇒ must have been sent)
@@ -560,9 +583,13 @@ export class StockCostSheetReadService {
    *
    * Value writes are throttled; Final→sent and format backfills bypass that
    * throttle until their one-shot force keys are marked done (then every 6h).
+   * Hourly / script callers pass force:true with shippedByAsin + soldByAsin.
    */
   async syncBlue30ReceivedToPurchaseDelivered(opts?: {
     force?: boolean;
+    /** FBA inbound shipped qty by ASIN — required for Home/Prep→sent. */
+    shippedByAsin?: Map<string, number>;
+    /** @deprecated Use shippedByAsin. */
     amazonHeldByAsin?: Map<string, number>;
     soldByAsin?: Map<string, number>;
     returnedByAsin?: Map<string, number>;
@@ -679,33 +706,33 @@ export class StockCostSheetReadService {
           errors.push('Blue30 Inbound sheet not configured');
         }
 
-        const held = opts?.amazonHeldByAsin;
+        const shipped =
+          opts?.shippedByAsin ?? opts?.amazonHeldByAsin;
         const sold = opts?.soldByAsin;
         const returned = opts?.returnedByAsin;
-        if (held && homePrepColIndex0 >= 0) {
-          sentUpdates = planHomePrepSentUpdatesFromAmazonHeld({
+        if (shipped && homePrepColIndex0 >= 0) {
+          sentUpdates = planHomePrepSentUpdatesFromShipments({
             purchaseDelivered: parsedPurchase.delivered,
             homePrepColIndex0,
-            amazonHeldByAsin: held,
-            soldByAsin: sold,
+            shippedByAsin: shipped,
           });
 
           if (sentUpdates.length > 0) {
-            const colLetter = colIndexToA1(homePrepColIndex0);
-            await this.sheets.batchUpdateValues(
-              sentUpdates.map((u) => ({
-                range: `'${tab}'!${colLetter}${u.sheetRow}`,
-                values: [[HOME_PREP_SENT_VALUE]],
-              })),
-            );
+            await this.writeHomePrepSentCells({
+              tab,
+              purchaseValues,
+              homePrepColIndex0,
+              toAmazonColIndex0,
+              sentUpdates,
+            });
             this.logger.log(
-              `Amazon→Home/Prep sync: set Home/Prep=${HOME_PREP_SENT_VALUE} on ${sentUpdates.length} CURRENT ORDERS row(s)`,
+              `Shipment→Home/Prep sync: set Home/Prep=${HOME_PREP_SENT_VALUE} on ${sentUpdates.length} CURRENT ORDERS row(s)`,
             );
             purchaseValues = await this.sheets.getValues(`'${tab}'!A1:AZ`);
             parsedPurchase = parsePurchaseSheetStageRows(purchaseValues);
             errors.push(...parsedPurchase.errors);
           }
-        } else if (held && homePrepColIndex0 < 0) {
+        } else if (shipped && homePrepColIndex0 < 0) {
           errors.push('CURRENT ORDERS: Home/Prep column not found');
         }
 
@@ -894,7 +921,7 @@ export class StockCostSheetReadService {
   ): Promise<SheetStageSnapshots> {
     if (opts?.awaitSync) {
       const sync = await this.syncBlue30ReceivedToPurchaseDelivered({
-        amazonHeldByAsin: opts?.amazonHeldByAsin,
+        shippedByAsin: opts?.shippedByAsin ?? opts?.amazonHeldByAsin,
         soldByAsin: opts?.soldByAsin,
         returnedByAsin: opts?.returnedByAsin,
       });

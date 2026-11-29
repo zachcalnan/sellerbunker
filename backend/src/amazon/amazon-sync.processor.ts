@@ -557,6 +557,46 @@ export class AmazonSyncProcessor extends WorkerHost {
       }
     }
 
+    if (job.name === 'purchase-sheet-stage-sync') {
+      this.logger.log(
+        '[AmazonSync] Running purchase-sheet stage sync (hourly: shipment→sent, sales→Complete)',
+      );
+      const orgIds =
+        await this.amazonSyncService.findAmazonOrgIdsForScheduledSync();
+      const errors: Array<{ orgId: string; error: string }> = [];
+      for (const orgId of orgIds) {
+        if (await this.shouldSkipOrgForBatch(orgId)) {
+          this.logger.log(
+            `[AmazonSync] Skipping purchase-sheet-stage-sync for org ${orgId} – initial sync not yet complete`,
+          );
+          continue;
+        }
+        try {
+          const out =
+            await this.amazonService.syncPurchaseSheetStagesForOrg(orgId);
+          this.logger.log(
+            `[AmazonSync] purchase-sheet-stage-sync org=${orgId}: sent=${out.sentUpdated} complete=${out.completeUpdated} returned=${out.returnedUpdated} delivered=${out.deliveredUpdated} formats=${out.formatsUpdated} shippedAsins=${out.shippedAsinCount} soldAsins=${out.soldAsinCount}`,
+          );
+          if (out.errors.length > 0) {
+            this.logger.warn(
+              `[AmazonSync] purchase-sheet-stage-sync org=${orgId} notes: ${out.errors.slice(0, 5).join('; ')}`,
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          errors.push({ orgId, error: msg });
+          this.logger.error(
+            `[AmazonSync] purchase-sheet-stage-sync failed for org ${orgId}: ${msg}`,
+          );
+        }
+      }
+      if (errors.length) {
+        throw new Error(
+          `[AmazonSync] purchase-sheet-stage-sync completed with ${errors.length} errors`,
+        );
+      }
+    }
+
     if (job.name === 'fee-estimate-refresh') {
       this.logger.log(
         '[AmazonSync] Running fee estimate refresh (daily) for subscribed Amazon orgs',
