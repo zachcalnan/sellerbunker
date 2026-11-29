@@ -2920,7 +2920,6 @@ function SalesTrend({
   noWrapper = false,
 }: SalesTrendProps) {
   const { selectedMarketplaceId } = useMarketplace();
-  const { ringColor } = useDisplaySettings();
   const [sales, setSales] = useState<SalesSeries | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -3005,25 +3004,35 @@ function SalesTrend({
   }
 
   const height = 250;
-  const paddingX = 12; // room for y-axis labels (right-aligned so they donÔÇÖt overlap bars)
-  const paddingBottom = 48; // room for x-axis line + rotated date labels underneath
-  const paddingTop = 12; // room for hover labels
+  const paddingX = 12;
+  const paddingBottom = 48;
+  const paddingTop = 18;
 
   const width = plotWidth;
-  const barAreaHeight = height - paddingTop - paddingBottom;
-  const barAreaWidth = width - paddingX * 2;
+  const plotHeight = height - paddingTop - paddingBottom;
+  const plotInnerWidth = width - paddingX * 2;
   const numPoints = Math.max(1, points.length);
-  const bucketWidth = barAreaWidth / numPoints;
-  /** Pair of bars per bucket: revenue (left) + profit (right); keep total width ≤ bucket */
-  const pairGap = Math.max(0.5, bucketWidth * 0.12);
-  const barWidth = Math.max(
-    0.75,
-    (bucketWidth * 0.96 - pairGap) / 2,
-  );
-  const revenueColor = ringColor; // matches display settings theme
-  const profitColor = "rgb(16, 185, 129)"; // emerald — distinct from revenue
-  const minBarH =
-    barAreaHeight > 0 ? Math.min(4, barAreaHeight * 0.02) : 0;
+  const bucketWidth = plotInnerWidth / numPoints;
+  const revenueColor = "#7dd3fc";
+  const profitColor = "#fbbf24";
+  const baselineY = paddingTop + plotHeight;
+
+  const pointX = (idx: number) => paddingX + idx * bucketWidth + bucketWidth / 2;
+  const valueY = (value: number) => {
+    const ratio = maxValue > 0 ? Math.max(0, value) / maxValue : 0;
+    return baselineY - ratio * plotHeight;
+  };
+  const seriesPath = (key: "revenue" | "profit") =>
+    points
+      .map((p, idx) => `${idx === 0 ? "M" : "L"} ${pointX(idx)} ${valueY(p[key])}`)
+      .join(" ");
+  const areaPath = (key: "revenue" | "profit") => {
+    if (points.length === 0) return "";
+    const line = seriesPath(key);
+    const lastX = pointX(points.length - 1);
+    const firstX = pointX(0);
+    return `${line} L ${lastX} ${baselineY} L ${firstX} ${baselineY} Z`;
+  };
 
   const metaLegendRowClass = noWrapper
     ? "mb-2 flex items-center justify-between gap-2"
@@ -3046,11 +3055,11 @@ function SalesTrend({
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--muted-foreground)]">
-            <span className="inline-block h-2 w-2 rounded-sm" style={{ backgroundColor: revenueColor }} />
+            <span className="inline-block h-0.5 w-3.5 rounded-full" style={{ backgroundColor: revenueColor }} />
             Revenue
           </span>
           <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--muted-foreground)]">
-            <span className="inline-block h-2 w-2 rounded-sm" style={{ backgroundColor: profitColor }} />
+            <span className="inline-block h-0.5 w-3.5 rounded-full" style={{ backgroundColor: profitColor }} />
             Profit
           </span>
           {loading && (
@@ -3076,33 +3085,38 @@ function SalesTrend({
           preserveAspectRatio="xMidYMid meet"
           style={{ aspectRatio: `${viewBoxWidth} / ${height}` }}
         >
-          {/* X-axis line */}
+          <defs>
+            <linearGradient id="sales-revenue-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={revenueColor} stopOpacity={0.28} />
+              <stop offset="100%" stopColor={revenueColor} stopOpacity={0.02} />
+            </linearGradient>
+            <linearGradient id="sales-profit-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={profitColor} stopOpacity={0.32} />
+              <stop offset="100%" stopColor={profitColor} stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
           <line
             x1={paddingX}
-            y1={paddingTop + barAreaHeight}
+            y1={baselineY}
             x2={width - paddingX}
-            y2={paddingTop + barAreaHeight}
+            y2={baselineY}
             stroke="currentColor"
             strokeWidth={1}
-            opacity={0.4}
+            opacity={0.35}
           />
-          {/* Y-axis line */}
           <line
             x1={paddingX}
             y1={paddingTop}
             x2={paddingX}
-            y2={paddingTop + barAreaHeight}
+            y2={baselineY}
             stroke="currentColor"
             strokeWidth={1}
-            opacity={0.4}
+            opacity={0.35}
           />
-          {/* Y-axis grid / labels – compact format, right-aligned to avoid overlap */}
           {maxValue > 0 &&
             [0, 0.5, 1].map((ratio, idx) => {
               const value = maxValue * ratio;
-              const y =
-                paddingTop +
-                (1 - ratio) * barAreaHeight;
+              const y = paddingTop + (1 - ratio) * plotHeight;
               const compactLabel =
                 value >= 1000
                   ? `${(value / 1000).toFixed(1)}k`
@@ -3135,68 +3149,42 @@ function SalesTrend({
               );
             })}
 
-          {points.map((p, idx) => {
-            const bucketLeft = paddingX + idx * bucketWidth;
-            const pairTotal = barWidth * 2 + pairGap;
-            const pairLeft = bucketLeft + (bucketWidth - pairTotal) / 2;
-            const revenueX = pairLeft;
-            const profitX = pairLeft + barWidth + pairGap;
-            const revenueRatio = maxValue > 0 ? p.revenue / maxValue : 0;
-            const profitRatio = maxValue > 0 ? Math.max(0, p.profit) / maxValue : 0;
-            const rawRevH = revenueRatio * barAreaHeight;
-            const rawProfH = profitRatio * barAreaHeight;
-            const revenueHeight =
-              p.revenue > 0 ? Math.max(rawRevH, minBarH) : 0;
-            const profitHeight =
-              p.profit > 0 ? Math.max(rawProfH, minBarH) : 0;
-            const barBottomY = paddingTop + barAreaHeight;
-            const isHovered = hoveredIndex === idx;
-
-            return (
-              <g
-                key={p.date}
-                onMouseEnter={() => setHoveredIndex(idx)}
-                onMouseLeave={() => setHoveredIndex(null)}
-              >
-                <rect
-                  x={revenueX}
-                  y={barBottomY - revenueHeight}
-                  width={barWidth}
-                  height={revenueHeight}
-                  fill={revenueColor}
-                  fillOpacity={isHovered ? 1 : 0.9}
-                  stroke="rgba(255,255,255,0.12)"
-                  strokeWidth={0.4}
-                  rx={1.5}
-                  className="cursor-pointer"
-                />
-                <rect
-                  x={profitX}
-                  y={barBottomY - profitHeight}
-                  width={barWidth}
-                  height={profitHeight}
-                  fill={profitColor}
-                  fillOpacity={isHovered ? 1 : 0.92}
-                  stroke="rgba(255,255,255,0.12)"
-                  strokeWidth={0.4}
-                  rx={1.5}
-                  className="cursor-pointer"
-                />
-              </g>
-            );
-          })}
+          <path d={areaPath("revenue")} fill="url(#sales-revenue-fill)" />
+          <path d={areaPath("profit")} fill="url(#sales-profit-fill)" />
+          <path
+            d={seriesPath("revenue")}
+            fill="none"
+            stroke={revenueColor}
+            strokeWidth={2}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+          <path
+            d={seriesPath("profit")}
+            fill="none"
+            stroke={profitColor}
+            strokeWidth={2}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+          {points.map((p, idx) => (
+            <rect
+              key={p.date}
+              x={paddingX + idx * bucketWidth}
+              y={paddingTop}
+              width={bucketWidth}
+              height={plotHeight}
+              fill="transparent"
+              className="cursor-pointer"
+              onMouseEnter={() => setHoveredIndex(idx)}
+              onMouseLeave={() => setHoveredIndex(null)}
+            />
+          ))}
           {hoveredIndex !== null && points[hoveredIndex] && (
             (() => {
               const p = points[hoveredIndex];
-              const x =
-                paddingX +
-                hoveredIndex * bucketWidth +
-                bucketWidth / 2;
-              const revenueRatio = maxValue > 0 ? p.revenue / maxValue : 0;
-              const profitRatio = maxValue > 0 ? p.profit / maxValue : 0;
-              const revenueHeight = revenueRatio * barAreaHeight;
-              const profitHeight = profitRatio * barAreaHeight;
-              const y = paddingTop + barAreaHeight - Math.max(revenueHeight, profitHeight);
+              const x = pointX(hoveredIndex);
+              const y = Math.min(valueY(p.revenue), valueY(Math.max(0, p.profit)));
               const isZero = p.revenue === 0 && p.profit === 0;
               const label = isZero
                 ? "Zero sales"
@@ -3209,6 +3197,17 @@ function SalesTrend({
 
               return (
                 <g>
+                  <line
+                    x1={x}
+                    x2={x}
+                    y1={paddingTop}
+                    y2={baselineY}
+                    stroke="currentColor"
+                    strokeWidth={1}
+                    opacity={0.25}
+                  />
+                  <circle cx={x} cy={valueY(p.revenue)} r={3.5} fill={revenueColor} />
+                  <circle cx={x} cy={valueY(Math.max(0, p.profit))} r={3.5} fill={profitColor} />
                   <rect
                     x={x - rectWidth / 2}
                     y={rectY}
@@ -3239,7 +3238,7 @@ function SalesTrend({
               paddingX +
               idx * bucketWidth +
               bucketWidth / 2;
-            const labelY = paddingTop + barAreaHeight + 14; // just under the x-axis line
+            const labelY = baselineY + 14;
             const [, month, day] = p.date.split("-");
             const label = `${day}/${month}`;
             return (
