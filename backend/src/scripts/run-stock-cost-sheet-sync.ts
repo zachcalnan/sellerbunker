@@ -76,6 +76,7 @@ async function main() {
           completeUpdated: sync.completeUpdated,
           returnedUpdated: sync.returnedUpdated,
           formatsUpdated: sync.formatsUpdated,
+          sentFormatsUpdated: sync.sentFormatsUpdated,
           shippedAsinCount: sync.shippedAsinCount,
           soldAsinCount: sync.soldAsinCount,
           errors: sync.errors,
@@ -85,7 +86,7 @@ async function main() {
       ),
     );
     console.log(
-      `Flipped: sent=${sync.sentUpdated} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated}`,
+      `Flipped: sent=${sync.sentUpdated} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated} sentGreen=${sync.sentFormatsUpdated}`,
     );
   } finally {
     await app.close();

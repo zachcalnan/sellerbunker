@@ -4148,6 +4148,7 @@ export class AmazonService {
     returnedUpdated: number;
     deliveredUpdated: number;
     formatsUpdated: number;
+    sentFormatsUpdated: number;
     errors: string[];
     shippedAsinCount: number;
     soldAsinCount: number;
@@ -4164,6 +4165,7 @@ export class AmazonService {
         returnedUpdated: 0,
         deliveredUpdated: 0,
         formatsUpdated: 0,
+        sentFormatsUpdated: 0,
         errors: ['No Amazon users for org'],
         shippedAsinCount: 0,
         soldAsinCount: 0,
@@ -4264,6 +4266,7 @@ export class AmazonService {
       returnedUpdated: sync.returnedUpdated,
       deliveredUpdated: sync.updated,
       formatsUpdated: sync.formatsUpdated,
+      sentFormatsUpdated: sync.sentFormatsUpdated,
       errors: sync.errors,
       shippedAsinCount: shippedByAsin.size,
       soldAsinCount: soldByAsin.size,

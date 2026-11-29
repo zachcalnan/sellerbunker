@@ -162,6 +162,20 @@ export function resolvePurchaseSheetFinalStatusFormat(
 }
 
 /**
+ * Map Home/Prep or To Amazon cell text → Excel Complete green when "sent", else null.
+ * Reuses Final Complete colors (#C6EFCE / #006100).
+ */
+export function resolvePurchaseSheetSentStatusFormat(
+  raw: unknown,
+): { backgroundColor: PurchaseSheetRgb; foregroundColor: PurchaseSheetRgb } | null {
+  if (!isPurchaseSheetHomePrepSent(raw)) return null;
+  return {
+    backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+    foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+  };
+}
+
+/**
  * Middle status column ("to amazon"): Home/Prep, or To Amazon / to AMZ aliases
  * when the sheet uses that header instead.
  */
@@ -604,6 +618,15 @@ export type FinalStatusFormatUpdate = {
   foregroundColor: PurchaseSheetRgb;
 };
 
+/** Green fill/text for Home/Prep or To Amazon cells whose value is "sent". */
+export type SentStatusFormatUpdate = {
+  /** 1-based sheet row */
+  sheetRow: number;
+  colIndex0: number;
+  backgroundColor: PurchaseSheetRgb;
+  foregroundColor: PurchaseSheetRgb;
+};
+
 /**
  * Plan idempotent Home/Prep → "sent" writes for Delivered=Yes rows covered by
  * FBA inbound shipment evidence (qty shipped/received on SHIPPED+ shipments),
@@ -974,6 +997,42 @@ export function planFinalStatusFormatUpdatesFromValues(opts: {
       backgroundColor: fmt.backgroundColor,
       foregroundColor: fmt.foregroundColor,
     });
+  }
+  return out;
+}
+
+/**
+ * Scan Home/Prep and (when separate) To Amazon columns for "sent" and plan
+ * Excel Complete green fill+text. Idempotent — callers may re-apply every sync.
+ */
+export function planSentStatusFormatUpdatesFromValues(opts: {
+  values: unknown[][];
+  homePrepColIndex0: number;
+  toAmazonColIndex0: number;
+}): SentStatusFormatUpdate[] {
+  const cols: number[] = [];
+  if (opts.homePrepColIndex0 >= 0) cols.push(opts.homePrepColIndex0);
+  if (
+    opts.toAmazonColIndex0 >= 0 &&
+    opts.toAmazonColIndex0 !== opts.homePrepColIndex0
+  ) {
+    cols.push(opts.toAmazonColIndex0);
+  }
+  if (cols.length === 0) return [];
+
+  const out: SentStatusFormatUpdate[] = [];
+  for (let r = 1; r < opts.values.length; r++) {
+    const row = opts.values[r] ?? [];
+    for (const colIndex0 of cols) {
+      const fmt = resolvePurchaseSheetSentStatusFormat(row[colIndex0]);
+      if (!fmt) continue;
+      out.push({
+        sheetRow: r + 1,
+        colIndex0,
+        backgroundColor: fmt.backgroundColor,
+        foregroundColor: fmt.foregroundColor,
+      });
+    }
   }
   return out;
 }

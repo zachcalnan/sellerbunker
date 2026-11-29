@@ -16,6 +16,7 @@ import {
   planFinalReturnedUpdatesFromReturns,
   planFinalStatusFormatUpdates,
   planFinalStatusFormatUpdatesFromValues,
+  planSentStatusFormatUpdatesFromValues,
   planHomePrepSentUpdatesFromAmazonHeld,
   planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromFinalSoldValues,
@@ -26,6 +27,7 @@ import {
   PURCHASE_SHEET_RETURNED_FG,
   PURCHASE_SHEET_RETURNED_VALUE,
   resolvePurchaseSheetFinalStatusFormat,
+  resolvePurchaseSheetSentStatusFormat,
   sheetUnitCostToCogs,
   sumSheetAwareStockCostPipeline,
 } from './stock-cost-sheet.util';
@@ -96,6 +98,53 @@ describe('stock-cost-sheet.util', () => {
       green: 199 / 255,
       blue: 206 / 255,
     });
+  });
+
+  it('maps Home/Prep sent to the same Excel Complete green', () => {
+    expect(resolvePurchaseSheetSentStatusFormat('sent')).toEqual({
+      backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+      foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+    });
+    expect(resolvePurchaseSheetSentStatusFormat('SENT')).toEqual({
+      backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+      foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+    });
+    expect(resolvePurchaseSheetSentStatusFormat('HOME')).toBeNull();
+    expect(resolvePurchaseSheetSentStatusFormat('')).toBeNull();
+  });
+
+  it('plans sent green formats for Home/Prep and separate To Amazon', () => {
+    const values = [
+      ['ASIN', 'Home/Prep', 'To Amazon', 'Final'],
+      ['B0A', 'sent', 'sent', 'Complete'],
+      ['B0B', 'HOME', '', ''],
+      ['B0C', 'sent', 'HOME', ''],
+    ];
+    const updates = planSentStatusFormatUpdatesFromValues({
+      values,
+      homePrepColIndex0: 1,
+      toAmazonColIndex0: 2,
+    });
+    expect(updates).toEqual([
+      {
+        sheetRow: 2,
+        colIndex0: 1,
+        backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+        foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+      },
+      {
+        sheetRow: 2,
+        colIndex0: 2,
+        backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+        foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+      },
+      {
+        sheetRow: 4,
+        colIndex0: 1,
+        backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
+        foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
+      },
+    ]);
   });
 
   it('finds Home/Prep and separate To Amazon columns', () => {
