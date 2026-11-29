@@ -2490,7 +2490,13 @@ function StockCostPipeline({
       ? data.totalProfit
       : tiles.reduce((sum, t) => sum + stageProfit(t.stage), 0);
   const profitTone = (n: number) =>
-    n > 0 ? "text-emerald-700 dark:text-emerald-300" : n < 0 ? "text-rose-700 dark:text-rose-300" : "text-[var(--foreground)]";
+    n > 0 ? "text-emerald-800 dark:text-emerald-400" : n < 0 ? "text-rose-700 dark:text-rose-300" : "text-[var(--foreground)]";
+  const profitLabels: Record<string, string> = {
+    purchased: "Expected profit from stock purchased",
+    prep: "Expected profit from stock for prep",
+    sent: "Expected profit from stock sent",
+    available: "Expected profit from available stock",
+  };
 
   return (
     <div className="flex w-full flex-col gap-3">
@@ -2500,7 +2506,7 @@ function StockCostPipeline({
           <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-800 dark:text-emerald-300">
             Expected profit
           </p>
-          <p className={`mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${profitTone(totalProfit)}`}>
+          <p className={`mt-1 text-3xl font-extrabold tabular-nums leading-none tracking-tight sm:text-4xl ${totalProfit < 0 ? "text-rose-800 dark:text-rose-400" : "text-emerald-900 dark:text-emerald-500"}`}>
             {loading && !data ? "—" : formatCurrency(totalProfit, cur, 2)}
           </p>
         </div>
@@ -2516,8 +2522,8 @@ function StockCostPipeline({
               key={`profit-${key}`}
               className={`flex min-h-[5.25rem] flex-col justify-between rounded-lg border p-2.5 ${tileClass}`}
             >
-              <p className={`text-[9px] font-semibold uppercase leading-tight tracking-wider sm:text-[10px] ${labelClass}`}>
-                {label}
+              <p className={`text-[9px] font-semibold leading-tight tracking-wide sm:text-[10px] ${labelClass}`}>
+                {profitLabels[key] ?? label}
               </p>
               <div>
                 <p className={`text-lg font-bold tabular-nums leading-tight sm:text-xl ${profitTone(profit)}`}>
