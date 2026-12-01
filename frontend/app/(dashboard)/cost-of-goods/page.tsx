@@ -61,6 +61,31 @@ type CogsSkuListApiItem = ProductRow & {
   productFallbackUnitCost?: number | null;
 };
 
+function sellerCentralHost(marketplaceId: string | null): string {
+  switch (marketplaceId) {
+    case "A1PA6795UKMFR9":
+      return "sellercentral.amazon.de";
+    case "A13V1IB3VIYZZH":
+      return "sellercentral.amazon.fr";
+    case "APJ6JRA9NG5V4":
+      return "sellercentral.amazon.it";
+    case "A1RKKUPIHCS9HS":
+      return "sellercentral.amazon.es";
+    case "A1805IZSGTT6HS":
+      return "sellercentral.amazon.nl";
+    case "A2NODRKZP88ZB9":
+      return "sellercentral.amazon.se";
+    case "A1C3SOZRARQ6R3":
+      return "sellercentral.amazon.pl";
+    case "ATVPDKIKX0DER":
+      return "sellercentral.amazon.com";
+    case "A2EUQ1WTGCTBG2":
+      return "sellercentral.amazon.ca";
+    default:
+      return "sellercentral.amazon.co.uk";
+  }
+}
+
 function CostOfGoodsInner() {
   const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
   const { isSignedIn, getToken } = useAuth();
@@ -1497,6 +1522,14 @@ function CostOfGoodsInner() {
             >
               Amazon sourcing cost
             </button>
+            <a
+              href={`https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
+            >
+              Open sourcing cost in Seller Central
+            </a>
           </div>
         </div>
         <p className="mt-2 max-w-3xl text-xs text-[var(--muted-foreground)]">
