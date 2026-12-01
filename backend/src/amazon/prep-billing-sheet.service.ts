@@ -4,9 +4,7 @@ import { RedisService } from '../redis/redis.service';
 import { GoogleSheetsClient } from './google-sheets.client';
 
 const SPREADSHEET_ID = '1LOELZ22INpHa0_4eLLEbNxtseBovRJ-YVP_osTFsVfU';
-const CACHE_KEY = 'prep-billing:last-3-months:v3';
-/** Prep centre bills are ex VAT. User is not VAT registered, so the cost is the gross amount. */
-const PREP_BILLING_VAT_RATE = 0.2;
+const CACHE_KEY = 'prep-billing:last-3-months:v4';
 const CACHE_TTL_SEC = 12 * 60 * 60;
 
 const MONTH_NAMES = [
@@ -35,8 +33,7 @@ export type PrepBillingMonth = {
 export type PrepBillingResponse = {
   enabled: boolean;
   currency: 'GBP';
-  vatInclusive: true;
-  vatRatePct: number;
+  vatInclusive: false;
   updatedAt: string | null;
   months: PrepBillingMonth[];
 };
@@ -49,11 +46,6 @@ export function parsePrepBillingMoney(raw: unknown): number | null {
   if (!t || t === '-') return null;
   const n = Number(t);
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
-}
-
-export function prepBillingIncVat(exVat: number | null): number | null {
-  if (exVat == null) return null;
-  return Math.round(exVat * (1 + PREP_BILLING_VAT_RATE) * 100) / 100;
 }
 
 export function parsePrepBillingQty(raw: unknown): number | null {
@@ -88,8 +80,7 @@ export class PrepBillingSheetService {
     const empty: PrepBillingResponse = {
       enabled: false,
       currency: 'GBP',
-      vatInclusive: true,
-      vatRatePct: PREP_BILLING_VAT_RATE * 100,
+      vatInclusive: false,
       updatedAt: null,
       months: [],
     };
@@ -117,8 +108,7 @@ export class PrepBillingSheetService {
     const body: PrepBillingResponse = {
       enabled: true,
       currency: 'GBP',
-      vatInclusive: true,
-      vatRatePct: PREP_BILLING_VAT_RATE * 100,
+      vatInclusive: false,
       updatedAt: new Date().toISOString(),
       months,
     };
@@ -180,7 +170,6 @@ export class PrepBillingSheetService {
         const fallback = await this.sheets.getValues(`'${name}'!FZ5`, SPREADSHEET_ID);
         cost = parsePrepBillingMoney(fallback?.[0]?.[0]);
       }
-      cost = prepBillingIncVat(cost);
       const costPerUnit =
         cost != null && unitsSent != null && unitsSent > 0
           ? Math.round((cost / unitsSent) * 100) / 100

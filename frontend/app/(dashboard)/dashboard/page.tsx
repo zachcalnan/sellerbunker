@@ -1400,7 +1400,7 @@ function PrepBillingMonths({
         <h2 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-800 dark:text-amber-300 sm:text-sm sm:tracking-[0.18em]">
           Prep cost
         </h2>
-        <p className="text-[10px] text-[var(--muted-foreground)]">Last 3 months · inc VAT</p>
+        <p className="text-[10px] text-[var(--muted-foreground)]">Last 3 months · sheet total</p>
       </div>
       <div className="grid grid-cols-3 gap-2">
         {status !== "ready" || !months ? (
