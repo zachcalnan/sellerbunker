@@ -36,6 +36,7 @@ type SelectedSku = {
   imageUrl: string | null;
   ruleSetId?: string | null;
   ruleSetName?: string | null;
+  minListPrice?: number | null;
 };
 
 type RuleForm = {
@@ -499,6 +500,8 @@ export default function RepricerPage() {
   }, [logs]);
   /** Last-clicked SKU row — use "Apply" on a saved rule to assign it to that preset. */
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
+  const [minDraft, setMinDraft] = useState<Record<string, string>>({});
+  const [minSaving, setMinSaving] = useState<string | null>(null);
   const [assigningPresetId, setAssigningPresetId] = useState<string | null>(
     null,
   );
@@ -852,6 +855,43 @@ export default function RepricerPage() {
       }
     },
     [pinnedProductId, authHeaders, baseUrl, load, loadRuleLibrary],
+  );
+
+  const saveSkuMin = useCallback(
+    async (productId: string) => {
+      const existing = assignments.find((s) => s.productId === productId);
+      const raw = (
+        minDraft[productId] ??
+        (existing?.minListPrice != null ? String(existing.minListPrice) : "")
+      ).trim();
+      const minListPrice = raw === "" ? null : Number(raw);
+      if (minListPrice != null && (!Number.isFinite(minListPrice) || minListPrice <= 0)) {
+        setErr("Minimum price must be greater than 0. Leave it blank to clear the floor.");
+        return;
+      }
+      setMinSaving(productId);
+      setErr(null);
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(`${baseUrl}/api/repricer/sku-min`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, minListPrice }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          selected?: SelectedSku[];
+        };
+        if (!res.ok) throw new Error(data?.message ?? "Could not save minimum price");
+        if (Array.isArray(data.selected)) setAssignments(data.selected);
+        else await load();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not save minimum price");
+      } finally {
+        setMinSaving(null);
+      }
+    },
+    [minDraft, assignments, authHeaders, baseUrl, load],
   );
 
   const assignSelectedToPreset = useCallback(
@@ -1668,7 +1708,7 @@ export default function RepricerPage() {
                 return (
                   <div
                     key={c.productId}
-                    className={`flex w-full items-center gap-2 rounded-xl border px-2 py-2 text-left transition ${
+                    className={`flex w-full flex-col gap-2 rounded-xl border px-2 py-2 text-left transition ${
                       isPinned
                         ? "ring-2 ring-sb-accent/60 ring-offset-2 ring-offset-[var(--background)]"
                         : ""
@@ -1678,6 +1718,7 @@ export default function RepricerPage() {
                         : "border-[var(--surface-border)] hover:bg-[var(--foreground)]/5"
                     }`}
                   >
+                    <div className="flex w-full items-center gap-2">
                     <label className="flex shrink-0 cursor-pointer items-center px-1">
                       <input
                         type="checkbox"
@@ -1750,6 +1791,11 @@ export default function RepricerPage() {
                             <span className="font-semibold text-emerald-400">
                               {assigned.ruleSetName}
                             </span>
+                            {assigned.minListPrice != null && assigned.minListPrice > 0 ? (
+                              <span className="ml-2 font-semibold text-amber-300">
+                                Min £{assigned.minListPrice.toFixed(2)}
+                              </span>
+                            ) : null}
                           </div>
                         ) : isSel ? (
                           <div className="mt-1 text-[10px] text-amber-200/90">
@@ -1806,6 +1852,45 @@ export default function RepricerPage() {
                         </div>
                       </div>
                     </div>
+                    </div>
+                    {isPinned && assigned?.ruleSetId ? (
+                      <form
+                        className="flex flex-wrap items-center gap-2 border-t border-[var(--surface-border)] pt-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void saveSkuMin(c.productId);
+                        }}
+                      >
+                        <label className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                          Minimum price
+                        </label>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={
+                            minDraft[c.productId] ??
+                            (assigned.minListPrice != null ? String(assigned.minListPrice) : "")
+                          }
+                          onChange={(e) =>
+                            setMinDraft((prev) => ({ ...prev, [c.productId]: e.target.value }))
+                          }
+                          placeholder="Never go below"
+                          className="w-32 rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-2 py-1 text-sm tabular-nums"
+                        />
+                        <button
+                          type="submit"
+                          disabled={minSaving === c.productId}
+                          className="rounded-lg bg-sb-accent px-3 py-1 text-xs font-semibold text-black disabled:opacity-50"
+                        >
+                          {minSaving === c.productId ? "Saving…" : "Save minimum"}
+                        </button>
+                        <span className="text-[10px] text-[var(--muted-foreground)]">
+                          Repricer will not list this SKU below this price.
+                        </span>
+                      </form>
+                    ) : null}
                   </div>
                 );
               })}

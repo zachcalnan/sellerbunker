@@ -294,6 +294,10 @@ export class RepricerService {
       imageUrl: r.product.imageUrl ?? null,
       ruleSetId: r.ruleSetId ?? null,
       ruleSetName: r.ruleSet?.name ?? null,
+      minListPrice:
+        r.minListPrice != null && Number.isFinite(Number(r.minListPrice))
+          ? Number(r.minListPrice)
+          : null,
       enabled: r.enabled,
       updatedAt: r.updatedAt,
     }));
@@ -334,6 +338,29 @@ export class RepricerService {
     });
 
     return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
+  }
+
+  /** Hard list-price floor for one enrolled SKU. The repricer will not go below it. */
+  async setSkuMinListPrice(orgId: string, productId: string, minListPriceRaw: unknown) {
+    const pid = productId.trim();
+    if (!pid) throw new BadRequestException('productId is required');
+    const raw = minListPriceRaw == null || minListPriceRaw === '' ? null : Number(minListPriceRaw);
+    const floor = raw == null ? null : Math.round(raw * 100) / 100;
+    if (floor != null && (!Number.isFinite(floor) || floor <= 0)) {
+      throw new BadRequestException('Minimum price must be greater than 0');
+    }
+    const row = await (this.prisma as any).repricerSelectedSku.findFirst({
+      where: { orgId, productId: pid, enabled: true, ruleSetId: { not: null } },
+      select: { id: true },
+    });
+    if (!row) {
+      throw new BadRequestException('Put this SKU on a pricing rule first, then set its minimum');
+    }
+    await (this.prisma as any).repricerSelectedSku.update({
+      where: { id: row.id },
+      data: { minListPrice: floor },
+    });
+    return { ok: true as const, minListPrice: floor, selected: await this.getSelectedSkus(orgId) };
   }
 
   private async productsForOrgAsin(orgId: string, asinRaw: string) {
@@ -2416,6 +2443,25 @@ export class RepricerService {
       if (logDrift && current != null && Number.isFinite(current) && current > 0) {
         await this.maybeLogExternalListingPriceDrift(orgId, p.id, sku, current);
       }
+      // The linear fee model can come out cheaper than the fee we already
+      // treat as the seller's cost (product estimate vs order snapshot, whichever
+      // is higher). Using the cheap model lets a 15% rule sit at ~12% on the
+      // fee shown in the UI. Fall back to that higher flat fee for the floor.
+      let boundsFeeModel =
+        useLinearFee && activeFeeModel
+          ? { k: activeFeeModel.k, b: activeFeeModel.b }
+          : null;
+      if (
+        boundsFeeModel &&
+        fee != null &&
+        Number.isFinite(fee) &&
+        current != null &&
+        Number.isFinite(current) &&
+        current > 0
+      ) {
+        const modelled = Math.abs(boundsFeeModel.k * current + boundsFeeModel.b);
+        if (modelled + 0.05 < Math.abs(fee)) boundsFeeModel = null;
+      }
       const bounds = this.computeBounds({
         cost,
         fee,
@@ -2425,7 +2471,7 @@ export class RepricerService {
         maxRoiPct,
         minListPrice: minListPriceRule,
         maxListPrice: maxListPriceRule,
-        feeModel: useLinearFee ? { k: activeFeeModel.k, b: activeFeeModel.b } : null,
+        feeModel: boundsFeeModel,
       });
 
       let message = '';

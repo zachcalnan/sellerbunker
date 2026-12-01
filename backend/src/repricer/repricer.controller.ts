@@ -124,6 +124,19 @@ export class RepricerController {
     );
   }
 
+  /** Hard minimum list price for one SKU already on a pricing rule. */
+  @Post('sku-min')
+  async setSkuMin(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { productId?: string; minListPrice?: number | null },
+  ) {
+    return this.repricer.setSkuMinListPrice(
+      req.user.orgId,
+      typeof body?.productId === 'string' ? body.productId : '',
+      body?.minListPrice,
+    );
+  }
+
   /** Assign one SKU to a saved pricing preset. */
   @Post('assign-sku')
   async assignSku(
