@@ -21,6 +21,7 @@ import {
   planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromSalesBalance,
   planHomePrepSentUpdatesFromFinalSoldValues,
+  planHomePrepDestinationRestoreFromMistakenSent,
   SALES_BALANCE_MIN_PURCHASE_AGE_DAYS,
   PURCHASE_SHEET_COMPLETE_BG,
   PURCHASE_SHEET_COMPLETE_FG,
@@ -115,34 +116,21 @@ describe('stock-cost-sheet.util', () => {
     expect(resolvePurchaseSheetSentStatusFormat('')).toBeNull();
   });
 
-  it('plans sent green formats for Home/Prep and separate To Amazon', () => {
+  it('plans sent green formats for To Amazon only (not Home/Prep)', () => {
     const values = [
       ['ASIN', 'Home/Prep', 'To Amazon', 'Final'],
-      ['B0A', 'sent', 'sent', 'Complete'],
+      ['B0A', 'PREP CENTER', 'sent', 'Complete'],
       ['B0B', 'HOME', '', ''],
-      ['B0C', 'sent', 'HOME', ''],
+      ['B0C', 'sent', 'HOME', ''], // mistaken Home/Prep=sent must not be greened
     ];
     const updates = planSentStatusFormatUpdatesFromValues({
       values,
-      homePrepColIndex0: 1,
       toAmazonColIndex0: 2,
     });
     expect(updates).toEqual([
       {
         sheetRow: 2,
-        colIndex0: 1,
-        backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
-        foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
-      },
-      {
-        sheetRow: 2,
         colIndex0: 2,
-        backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
-        foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
-      },
-      {
-        sheetRow: 4,
-        colIndex0: 1,
         backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
         foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
       },
@@ -158,9 +146,10 @@ describe('stock-cost-sheet.util', () => {
         'Final',
       ]),
     ).toBe(2);
+    // To Amazon alone is NOT Home/Prep
     expect(
       findPurchaseSheetHomePrepColumnIndex(['Date', 'ASIN', 'To Amazon', 'Final']),
-    ).toBe(2);
+    ).toBe(-1);
     expect(
       findPurchaseSheetToAmazonColumnIndex(
         ['Date', 'ASIN', 'Home/Prep', 'To Amazon', 'Final'],
@@ -176,42 +165,79 @@ describe('stock-cost-sheet.util', () => {
     expect(
       findPurchaseSheetToAmazonColumnIndex(
         ['Date', 'ASIN', 'To Amazon', 'Final'],
-        2,
+        -1,
       ),
-    ).toBe(-1); // same column as Home/Prep alias
+    ).toBe(2);
   });
 
-  it('plans Home/Prep=sent from Final Complete/Returned (sold ⇒ sent)', () => {
+  it('plans To Amazon=sent from Final Complete/Returned (sold ⇒ sent)', () => {
     const updates = planHomePrepSentUpdatesFromFinalSoldValues({
-      homePrepColIndex0: 1,
-      finalColIndex0: 2,
+      toAmazonColIndex0: 2,
+      finalColIndex0: 3,
       values: [
-        ['ASIN', 'Home/Prep', 'Final'],
-        ['B0A', 'HOME', 'Complete'],
-        ['B0B', 'PREP CENTER', 'complete'],
-        ['B0C', 'sent', 'Complete'], // already sent
-        ['B0D', '', 'Returned'],
-        ['B0E', 'HOME', ''], // not sold
-        ['B0F', 'HOME', 'Ebay'], // protected / not Complete-Returned for sent backfill via complete check — Ebay is not Complete; Returned check is return/refund only
-        ['', 'HOME', 'COMPLETE'], // still flip — raw scan
+        ['ASIN', 'Home/Prep', 'To Amazon', 'Final'],
+        ['B0A', 'HOME', '', 'Complete'],
+        ['B0B', 'PREP CENTER', '', 'complete'],
+        ['B0C', 'PREP CENTER', 'sent', 'Complete'], // already sent
+        ['B0D', 'HOME', '', 'Returned'],
+        ['B0E', 'HOME', '', ''], // not sold
+        ['B0F', 'HOME', '', 'Ebay'],
+        ['', 'HOME', '', 'COMPLETE'], // still flip — raw scan
       ],
     });
     expect(updates.map((u) => u.sheetRow)).toEqual([2, 3, 5, 8]);
-    expect(updates.every((u) => u.homePrepColIndex0 === 1)).toBe(true);
+    expect(updates.every((u) => u.toAmazonColIndex0 === 2)).toBe(true);
   });
 
-  it('Final→sent planning is idempotent when sold rows are already sent', () => {
+  it('Final→sent planning is idempotent when To Amazon already sent', () => {
     const updates = planHomePrepSentUpdatesFromFinalSoldValues({
-      homePrepColIndex0: 0,
+      toAmazonColIndex0: 0,
       finalColIndex0: 1,
       values: [
-        ['Home/Prep', 'Final'],
+        ['To Amazon', 'Final'],
         ['sent', 'Complete'],
         ['SENT', 'Returned'],
         ['sent to amazon', 'complete'],
       ],
     });
     expect(updates).toEqual([]);
+  });
+
+  it('restores mistaken Home/Prep=sent using Blue30 → PREP CENTER else HOME', () => {
+    const values = [
+      ['ASIN', 'Order Num', 'Home/Prep', 'To Amazon'],
+      ['B0A', 'O1', 'sent', ''],
+      ['B0B', 'O2', 'sent', 'sent'],
+      ['B0C', 'O3', 'HOME', ''],
+      ['B0D', 'O4', 'sent', ''],
+    ];
+    const { restoreUpdates, migrateSentUpdates } =
+      planHomePrepDestinationRestoreFromMistakenSent({
+        values,
+        homePrepColIndex0: 2,
+        toAmazonColIndex0: 3,
+        blue30Arrived: [
+          {
+            asin: 'B0A',
+            sku: null,
+            qtyReceived: 2,
+            qtyOrdered: 2,
+            orderRef: 'O1',
+            sheetRow: 2,
+          },
+        ],
+      });
+    expect(
+      restoreUpdates.map((u) => [u.sheetRow, u.destination, u.match]),
+    ).toEqual([
+      [2, 'PREP CENTER', 'blue30_order'],
+      [3, 'HOME', 'default_home'],
+      [5, 'HOME', 'default_home'],
+    ]);
+    expect(
+      migrateSentUpdates.map((u) => u.sheetRow).sort((a, b) => a - b),
+    ).toEqual([2, 5]);
+    expect(migrateSentUpdates.find((u) => u.sheetRow === 3)).toBeUndefined();
   });
 
   it('finds Final column by name or after Home/Prep', () => {
@@ -267,7 +293,10 @@ describe('stock-cost-sheet.util', () => {
     expect(delivered.map((r) => r.asin)).toEqual(['B0BBB', 'B0DDD']);
     expect(inTransit[0].unitCost).toBe(10);
     expect(delivered[0].homePrep).toBe('HOME');
-    expect(delivered[1].homePrep).toBe('sent');
+    expect(delivered[0].toAmazonSent).toBe(false);
+    // Legacy mistaken Home/Prep=sent → destination cleared, sent flag set
+    expect(delivered[1].homePrep).toBe('');
+    expect(delivered[1].toAmazonSent).toBe(true);
     expect(delivered[1].finalComplete).toBe(true);
     expect(delivered[0].finalComplete).toBe(false);
   });
@@ -543,9 +572,9 @@ describe('stock-cost-sheet.util', () => {
 
     const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([
-        // 5 shipped − 2 already-sent (O3) = 3 left → covers oldest open O1 (4)
+        // 5 shipped − 2 already-sent (O3 via legacy Home/Prep=sent) = 3 left → O1
         ['B0A', 5],
         ['B0B', 0],
         ['B0C', 99], // not delivered — ignored
@@ -555,7 +584,7 @@ describe('stock-cost-sheet.util', () => {
     expect(updates.map((u) => u.sheetRow).sort((a, b) => a - b)).toEqual([
       2, // O1 PREP CENTER
     ]);
-    expect(updates.every((u) => u.homePrepColIndex0 === 5)).toBe(true);
+    expect(updates.every((u) => u.toAmazonColIndex0 === 5)).toBe(true);
     expect(updates.find((u) => u.sheetRow === 3)).toBeUndefined(); // not enough after O3
     expect(updates.find((u) => u.sheetRow === 4)).toBeUndefined(); // already sent
     expect(updates.find((u) => u.asin === 'B0B')).toBeUndefined();
@@ -577,13 +606,13 @@ describe('stock-cost-sheet.util', () => {
     ]);
     const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([['B0A', 4]]), // only covers already-sent O1
     });
     expect(updates).toEqual([]); // must not steal onto O2
   });
 
-  it('Home/Prep=sent planning is idempotent when all covered rows are sent', () => {
+  it('To Amazon=sent planning is idempotent when all covered rows are sent', () => {
     const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: [
         {
@@ -591,14 +620,15 @@ describe('stock-cost-sheet.util', () => {
           qty: 10,
           unitCost: 1,
           orderRef: 'O1',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: false,
           finalRaw: '',
           purchaseDate: new Date('2026-11-01'),
           sheetRow: 2,
         },
       ],
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([['B0A', 10]]),
     });
     expect(updates).toEqual([]);
@@ -622,7 +652,7 @@ describe('stock-cost-sheet.util', () => {
     // Deprecated alias: soldByAsin must not expand shipment coverage.
     const updates = planHomePrepSentUpdatesFromAmazonHeld({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       amazonHeldByAsin: new Map([['B0A', 0]]),
       soldByAsin: new Map([['B0A', 4]]),
     });
@@ -653,7 +683,7 @@ describe('stock-cost-sheet.util', () => {
 
     const updates = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 4]]), // covers oldest O1 only
       now,
       minPurchaseAgeDays: SALES_BALANCE_MIN_PURCHASE_AGE_DAYS,
@@ -684,14 +714,14 @@ describe('stock-cost-sheet.util', () => {
 
     const shipment = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([['B0A', 4]]), // covers O1
     });
     expect(shipment.map((u) => u.sheetRow)).toEqual([2]);
 
     const balance = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 10]]), // O1(4) via shipment + O2(6) via balance
       excludeSheetRows: new Set(shipment.map((u) => u.sheetRow)),
       now,
@@ -702,7 +732,7 @@ describe('stock-cost-sheet.util', () => {
 
     const noExtra = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 4]]), // only covers shipment O1
       excludeSheetRows: new Set(shipment.map((u) => u.sheetRow)),
       now,
@@ -727,7 +757,7 @@ describe('stock-cost-sheet.util', () => {
     ]);
     const updates = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 999]]),
       amazonHeldByAsin: new Map([['B0A', 0]]),
       now,
@@ -755,7 +785,7 @@ describe('stock-cost-sheet.util', () => {
     // sold-alreadySent=6 exactly (same as primary). Use sold=10, already=4.
     const updates = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 10]]),
       amazonHeldByAsin: new Map([['B0A', 0]]),
       now,
@@ -783,14 +813,14 @@ describe('stock-cost-sheet.util', () => {
     // No shipment evidence
     const shipment = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([['B0A', 0]]),
     });
     expect(shipment).toEqual([]);
 
     const balance = planHomePrepSentUpdatesFromSalesBalance({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       soldByAsin: new Map([['B0A', 4]]),
       now,
     });
@@ -827,7 +857,7 @@ describe('stock-cost-sheet.util', () => {
     ]);
     const updates = planHomePrepSentUpdatesFromShipments({
       purchaseDelivered: purchase.delivered,
-      homePrepColIndex0: 5,
+      toAmazonColIndex0: 5,
       shippedByAsin: new Map([['B0A', 4]]),
     });
     expect(updates.map((u) => u.sheetRow)).toEqual([2]); // oldest 4 units
@@ -904,7 +934,8 @@ describe('stock-cost-sheet.util', () => {
           qty: 10,
           unitCost: 1,
           orderRef: 'O1',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: true,
           finalRaw: 'Complete',
           purchaseDate: new Date('2026-11-01'),
@@ -960,7 +991,8 @@ describe('stock-cost-sheet.util', () => {
           qty: 10,
           unitCost: 1,
           orderRef: 'O1',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: false,
           finalRaw: 'Returned',
           purchaseDate: new Date('2026-11-01'),
@@ -982,7 +1014,8 @@ describe('stock-cost-sheet.util', () => {
           qty: 1,
           unitCost: 1,
           orderRef: 'O1',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: true,
           finalRaw: 'Complete',
           purchaseDate: null,
@@ -993,7 +1026,8 @@ describe('stock-cost-sheet.util', () => {
           qty: 1,
           unitCost: 1,
           orderRef: 'O2',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: false,
           finalRaw: 'Returned',
           purchaseDate: null,
@@ -1004,7 +1038,8 @@ describe('stock-cost-sheet.util', () => {
           qty: 1,
           unitCost: 1,
           orderRef: 'O3',
-          homePrep: 'sent',
+          homePrep: 'PREP CENTER',
+          toAmazonSent: true,
           finalComplete: false,
           finalRaw: '',
           purchaseDate: null,
@@ -1094,7 +1129,7 @@ describe('stock-cost-sheet.util', () => {
     expect(sheetSentByAsin.size).toBe(0);
   });
 
-  it('excludes Home/Prep=sent from prep candidates and tracks sheet-sent qty', () => {
+  it('excludes To Amazon=sent from prep candidates and tracks sheet-sent qty', () => {
     const { arrivedByAsin, sheetSentByAsin } =
       buildSheetPurchasedAndArrivedByAsin({
         purchaseInTransit: [],
@@ -1104,7 +1139,8 @@ describe('stock-cost-sheet.util', () => {
             qty: 4,
             unitCost: 5,
             orderRef: 'O1',
-            homePrep: 'sent',
+            homePrep: 'PREP CENTER',
+            toAmazonSent: true,
             finalComplete: false,
             finalRaw: '',
             purchaseDate: new Date('2026-11-01'),
@@ -1116,6 +1152,7 @@ describe('stock-cost-sheet.util', () => {
             unitCost: 5,
             orderRef: 'O2',
             homePrep: 'PREP CENTER',
+            toAmazonSent: false,
             finalComplete: false,
             finalRaw: '',
             purchaseDate: new Date('2026-11-02'),
@@ -1137,7 +1174,8 @@ describe('stock-cost-sheet.util', () => {
             qty: 4,
             unitCost: 5,
             orderRef: 'O1',
-            homePrep: 'sent',
+            homePrep: 'PREP CENTER',
+            toAmazonSent: true,
             finalComplete: true,
             finalRaw: 'Complete',
             purchaseDate: new Date('2026-11-01'),
@@ -1148,7 +1186,8 @@ describe('stock-cost-sheet.util', () => {
             qty: 6,
             unitCost: 5,
             orderRef: 'O2',
-            homePrep: 'sent',
+            homePrep: 'PREP CENTER',
+            toAmazonSent: true,
             finalComplete: false,
             finalRaw: '',
             purchaseDate: new Date('2026-11-02'),
@@ -1160,6 +1199,7 @@ describe('stock-cost-sheet.util', () => {
             unitCost: 5,
             orderRef: 'O3',
             homePrep: 'HOME',
+            toAmazonSent: false,
             finalComplete: true,
             finalRaw: 'Complete',
             purchaseDate: new Date('2026-11-03'),
@@ -1182,7 +1222,8 @@ describe('stock-cost-sheet.util', () => {
             qty: 4,
             unitCost: 5,
             orderRef: 'O1',
-            homePrep: 'sent',
+            homePrep: 'PREP CENTER',
+            toAmazonSent: true,
             finalComplete: false,
             finalRaw: 'Returned',
             purchaseDate: new Date('2026-11-01'),
@@ -1193,7 +1234,8 @@ describe('stock-cost-sheet.util', () => {
             qty: 3,
             unitCost: 5,
             orderRef: 'O2',
-            homePrep: 'sent',
+            homePrep: 'PREP CENTER',
+            toAmazonSent: true,
             finalComplete: false,
             finalRaw: '',
             purchaseDate: new Date('2026-11-02'),
@@ -1216,6 +1258,7 @@ describe('stock-cost-sheet.util', () => {
             unitCost: 7,
             orderRef: 'O4',
             homePrep: 'PREP CENTER',
+            toAmazonSent: false,
             finalComplete: false,
             finalRaw: '',
             purchaseDate: new Date('2026-11-01'),

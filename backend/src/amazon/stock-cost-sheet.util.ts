@@ -2,22 +2,25 @@
  * Sheet-driven stock-cost stages (early pipeline):
  *
  * Stock purchased  = CURRENT ORDERS rows with Delivered ≠ Yes, valued at £/Unit.
- * Stock for prep   = CURRENT ORDERS rows with Delivered = Yes and Home/Prep ≠ sent
+ * Stock for prep   = CURRENT ORDERS rows with Delivered = Yes and To Amazon ≠ sent
  *                    and Final ≠ Complete, valued at £/Unit, then clamped by Amazon
  *                    available+inbound.
+ *
+ * Column model (strict):
+ * - Home/Prep = destination only (HOME | PREP CENTER). NEVER write "sent" here.
+ * - To Amazon = FBA inbound / Amazon-sent status ("sent" + green).
  *
  * Blue30 Quantity Received is NOT a second cost pile — it only drives a sync that
  * flips matching purchase-sheet Delivered → Yes.
  *
- * Home/Prep / To Amazon → "sent" priority:
+ * To Amazon → "sent" priority:
  *   1) FBA inbound shipment evidence (SHIPPED+ qty), FIFO by ASIN
  *   2) Sales-balance catch-up for old Delivered=Yes gaps when fulfilled sold
  *      qty exceeds sheet sent+Complete (see planHomePrepSentUpdatesFromSalesBalance)
  * Never from generic inventory available+inbound alone on recent rows.
  *
- * Final → Complete only from fulfilled Amazon sales, FIFO on sent rows.
- * Sold-through Final=Complete/Returned rows may still backfill Home/Prep=sent
- * for display consistency (sold ⇒ must have been sent).
+ * Final → Complete only from fulfilled Amazon sales, FIFO on To Amazon=sent rows.
+ * Sold-through Final=Complete/Returned may backfill To Amazon=sent (sold ⇒ sent).
  *
  * Exclusivity waterfall (caller): Available → Sent → Prep → Purchased.
  * Completed (sold-through) rows leave every stage — Available is Amazon inventory
@@ -44,7 +47,13 @@ export type SheetCostLine = {
   /** Per-unit cost on the same basis as Product.costOfGoods (ex-VAT / landed). */
   unitCost: number;
   orderRef: string;
-  homePrep: 'HOME' | 'PREP CENTER' | 'sent' | '';
+  /** Destination only: HOME | PREP CENTER (never "sent"). */
+  homePrep: 'HOME' | 'PREP CENTER' | '';
+  /**
+   * True when To Amazon says sent (or legacy mistaken Home/Prep=sent still on
+   * the sheet before repair). Drives prep exclusion / Complete eligibility.
+   */
+  toAmazonSent: boolean;
   /** Final / Sold / Complete column — sold-through purchase rows. */
   finalComplete: boolean;
   /** Raw Final cell (for protect / idempotent writes). */
@@ -92,9 +101,26 @@ export const PURCHASE_SHEET_RETURNED_FG: PurchaseSheetRgb = {
   blue: 6 / 255,
 };
 
-/** True when CURRENT ORDERS Home/Prep means already sent into Amazon. */
-export function isPurchaseSheetHomePrepSent(raw: unknown): boolean {
+/**
+ * True when a cell means units were sent into Amazon ("sent" / "sent to amazon").
+ * Used for the To Amazon column (and legacy mistaken Home/Prep=sent during repair).
+ */
+export function isPurchaseSheetToAmazonSent(raw: unknown): boolean {
   return normalizeShipDestinationLabel(raw) === 'sent';
+}
+
+/** @deprecated Alias — "sent" belongs on To Amazon, not Home/Prep destination. */
+export function isPurchaseSheetHomePrepSent(raw: unknown): boolean {
+  return isPurchaseSheetToAmazonSent(raw);
+}
+
+/** Destination labels only (HOME / PREP CENTER). "sent" → empty. */
+export function normalizePurchaseSheetDestination(
+  raw: unknown,
+): 'HOME' | 'PREP CENTER' | '' {
+  const n = normalizeShipDestinationLabel(raw);
+  if (n === 'HOME' || n === 'PREP CENTER') return n;
+  return '';
 }
 
 /**
@@ -164,13 +190,13 @@ export function resolvePurchaseSheetFinalStatusFormat(
 }
 
 /**
- * Map Home/Prep or To Amazon cell text → Excel Complete green when "sent", else null.
- * Reuses Final Complete colors (#C6EFCE / #006100).
+ * Map To Amazon cell text → Excel Complete green when "sent", else null.
+ * Reuses Final Complete colors (#C6EFCE / #006100). Never for Home/Prep destination.
  */
 export function resolvePurchaseSheetSentStatusFormat(
   raw: unknown,
 ): { backgroundColor: PurchaseSheetRgb; foregroundColor: PurchaseSheetRgb } | null {
-  if (!isPurchaseSheetHomePrepSent(raw)) return null;
+  if (!isPurchaseSheetToAmazonSent(raw)) return null;
   return {
     backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
     foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
@@ -178,22 +204,17 @@ export function resolvePurchaseSheetSentStatusFormat(
 }
 
 /**
- * Middle status column ("to amazon"): Home/Prep, or To Amazon / to AMZ aliases
- * when the sheet uses that header instead.
+ * Destination column: Home/Prep (or Prep). Does not include To Amazon aliases —
+ * those are a separate status column.
  */
 export function findPurchaseSheetHomePrepColumnIndex(header: string[]): number {
-  return findHeaderColumnIndex(header, [
-    'Home/Prep',
-    'Prep',
-    'to AMZ',
-    'toAMZ',
-    'To Amazon',
-  ]);
+  return findHeaderColumnIndex(header, ['Home/Prep', 'Prep']);
 }
 
 /**
- * Literal To Amazon / to AMZ column when it is separate from Home/Prep.
- * Returns -1 when absent or when it is the same column as Home/Prep.
+ * To Amazon / to AMZ status column (where "sent" is written).
+ * Returns -1 when absent or when it collides with Home/Prep (should not happen
+ * when headers are distinct).
  */
 export function findPurchaseSheetToAmazonColumnIndex(
   header: string[],
@@ -361,6 +382,7 @@ export function parsePurchaseSheetStageRows(values: unknown[][]): {
     'Order Ref',
   ]);
   const homePrepIdx = findPurchaseSheetHomePrepColumnIndex(header);
+  const toAmazonIdx = findPurchaseSheetToAmazonColumnIndex(header, homePrepIdx);
   const finalIdx = findPurchaseSheetFinalColumnIndex(header);
 
   const inTransit: SheetCostLine[] = [];
@@ -389,7 +411,13 @@ export function parsePurchaseSheetStageRows(values: unknown[][]): {
     const unitCost = money != null ? sheetUnitCostToCogs(money) : 0;
     const homeRaw =
       homePrepIdx >= 0 ? String(row[homePrepIdx] ?? '') : '';
-    const homePrep = normalizeShipDestinationLabel(homeRaw);
+    const toAmazonRaw =
+      toAmazonIdx >= 0 ? String(row[toAmazonIdx] ?? '') : '';
+    // Destination never stores "sent"; legacy Home/Prep=sent → empty + sent flag.
+    const homePrep = normalizePurchaseSheetDestination(homeRaw);
+    const toAmazonSent =
+      isPurchaseSheetToAmazonSent(toAmazonRaw) ||
+      isPurchaseSheetToAmazonSent(homeRaw);
     const finalRaw = finalIdx >= 0 ? String(row[finalIdx] ?? '') : '';
     const line: SheetCostLine = {
       asin,
@@ -398,6 +426,7 @@ export function parsePurchaseSheetStageRows(values: unknown[][]): {
       orderRef:
         orderIdx >= 0 ? String(row[orderIdx] ?? '').trim() : '',
       homePrep,
+      toAmazonSent,
       finalComplete: isPurchaseSheetFinalComplete(finalRaw),
       finalRaw,
       purchaseDate: dateIdx >= 0 ? parseSheetDate(row[dateIdx]) : null,
@@ -585,14 +614,31 @@ export type DeliveredYesUpdate = {
 export type HomePrepSentUpdate = {
   /** 1-based sheet row */
   sheetRow: number;
-  homePrepColIndex0: number;
+  /** To Amazon column index — "sent" is written here only. */
+  toAmazonColIndex0: number;
+  /**
+   * @deprecated Ignored for writes; kept optional for older call sites/tests.
+   * Destination Home/Prep must never receive "sent".
+   */
+  homePrepColIndex0?: number;
   asin: string;
   orderRef: string;
   qty: number;
   /** Why this row was planned sent (reporting / tests). */
-  reason?: 'shipment' | 'sales_balance' | 'final_sold' | 'to_amazon_mirror';
+  reason?: 'shipment' | 'sales_balance' | 'final_sold' | 'migrate_home_prep';
   /** Purchase-sheet date when known (balance age reporting). */
   purchaseDate?: Date | null;
+};
+
+/** Restore Home/Prep destination after mistaken "sent" overwrite. */
+export type HomePrepDestinationRestoreUpdate = {
+  sheetRow: number;
+  homePrepColIndex0: number;
+  destination: 'HOME' | 'PREP CENTER';
+  asin: string;
+  orderRef: string;
+  /** How destination was inferred. */
+  match: 'blue30_order' | 'blue30_asin' | 'default_home';
 };
 
 /**
@@ -642,21 +688,28 @@ export type SentStatusFormatUpdate = {
 };
 
 /**
- * Plan idempotent Home/Prep → "sent" writes for Delivered=Yes rows covered by
+ * Plan idempotent To Amazon → "sent" writes for Delivered=Yes rows covered by
  * FBA inbound shipment evidence (qty shipped/received on SHIPPED+ shipments),
  * ASIN FIFO oldest first.
  * Does NOT use generic inventory available+inbound or sales alone.
  * Skips Final=Complete / Returned / protected rows (those are covered by
  * planHomePrepSentUpdatesFromFinalSoldValues — sold ⇒ must already be sent).
- * Does not touch £/Unit, Units, or Delivered.
+ * Never writes Home/Prep. Does not touch £/Unit, Units, or Delivered.
  */
 export function planHomePrepSentUpdatesFromShipments(opts: {
   purchaseDelivered: SheetCostLine[];
-  homePrepColIndex0: number;
+  /** To Amazon column — required. */
+  toAmazonColIndex0: number;
+  /** @deprecated Use toAmazonColIndex0. */
+  homePrepColIndex0?: number;
   /** Units sent into Amazon per ASIN from FBA shipment item lines. */
   shippedByAsin: Map<string, number>;
 }): HomePrepSentUpdate[] {
-  if (opts.homePrepColIndex0 < 0) return [];
+  const sentCol =
+    opts.toAmazonColIndex0 >= 0
+      ? opts.toAmazonColIndex0
+      : (opts.homePrepColIndex0 ?? -1);
+  if (sentCol < 0) return [];
 
   const updates: HomePrepSentUpdate[] = [];
   const seenRows = new Set<number>();
@@ -670,7 +723,7 @@ export function planHomePrepSentUpdatesFromShipments(opts: {
     if (
       line.finalComplete ||
       isPurchaseSheetFinalProtected(line.finalRaw) ||
-      line.homePrep === 'sent'
+      line.toAmazonSent
     ) {
       alreadySentByAsin.set(
         asin,
@@ -705,7 +758,7 @@ export function planHomePrepSentUpdatesFromShipments(opts: {
       seenRows.add(line.sheetRow);
       updates.push({
         sheetRow: line.sheetRow,
-        homePrepColIndex0: opts.homePrepColIndex0,
+        toAmazonColIndex0: sentCol,
         asin: line.asin,
         orderRef: line.orderRef,
         qty: line.qty,
@@ -735,11 +788,14 @@ export function planHomePrepSentUpdatesFromShipments(opts: {
  *   open qty, budget expands to clear all age-eligible open rows (empty
  *   FBA + sales cover the sheet gap). When held>0, budget stays sold−sent.
  *
- * Does not touch £/Unit, Units, Delivered, or Final (Complete runs after).
+ * Writes To Amazon only — never Home/Prep. Does not touch £/Unit, Units,
+ * Delivered, or Final (Complete runs after).
  */
 export function planHomePrepSentUpdatesFromSalesBalance(opts: {
   purchaseDelivered: SheetCostLine[];
-  homePrepColIndex0: number;
+  toAmazonColIndex0: number;
+  /** @deprecated Use toAmazonColIndex0. */
+  homePrepColIndex0?: number;
   soldByAsin: Map<string, number>;
   /** Optional Amazon available+inbound by ASIN (held===0 unlocks full old gap). */
   amazonHeldByAsin?: Map<string, number>;
@@ -750,7 +806,11 @@ export function planHomePrepSentUpdatesFromSalesBalance(opts: {
   /** Clock for age checks (tests). */
   now?: Date;
 }): HomePrepSentUpdate[] {
-  if (opts.homePrepColIndex0 < 0) return [];
+  const sentCol =
+    opts.toAmazonColIndex0 >= 0
+      ? opts.toAmazonColIndex0
+      : (opts.homePrepColIndex0 ?? -1);
+  if (sentCol < 0) return [];
 
   const minAgeDays = Math.max(
     0,
@@ -786,7 +846,7 @@ export function planHomePrepSentUpdatesFromSalesBalance(opts: {
     if (
       line.finalComplete ||
       isPurchaseSheetFinalProtected(line.finalRaw) ||
-      line.homePrep === 'sent'
+      line.toAmazonSent
     ) {
       alreadySentByAsin.set(
         asin,
@@ -837,7 +897,7 @@ export function planHomePrepSentUpdatesFromSalesBalance(opts: {
       seenRows.add(line.sheetRow);
       updates.push({
         sheetRow: line.sheetRow,
-        homePrepColIndex0: opts.homePrepColIndex0,
+        toAmazonColIndex0: sentCol,
         asin: line.asin,
         orderRef: line.orderRef,
         qty: line.qty,
@@ -858,31 +918,32 @@ export function planHomePrepSentUpdatesFromSalesBalance(opts: {
  */
 export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
   purchaseDelivered: SheetCostLine[];
-  homePrepColIndex0: number;
+  toAmazonColIndex0?: number;
+  homePrepColIndex0?: number;
   amazonHeldByAsin: Map<string, number>;
   /** Ignored here — use planHomePrepSentUpdatesFromSalesBalance for sales. */
   soldByAsin?: Map<string, number>;
 }): HomePrepSentUpdate[] {
   return planHomePrepSentUpdatesFromShipments({
     purchaseDelivered: opts.purchaseDelivered,
-    homePrepColIndex0: opts.homePrepColIndex0,
+    toAmazonColIndex0: opts.toAmazonColIndex0 ?? opts.homePrepColIndex0 ?? -1,
     shippedByAsin: opts.amazonHeldByAsin,
   });
 }
 
 /**
- * Sold ⇒ must have been sent. Scan the Final column on raw sheet values and plan
- * Home/Prep → "sent" for every Complete / Returned cell (case-insensitive) whose
- * Home/Prep is not already sent (HOME / PREP CENTER / blank / other).
- * Does not depend on ASIN/qty parse or Amazon held/sold maps. Does not touch
- * £/Unit, Units, Delivered, or Final.
+ * Sold ⇒ must have been sent. Scan Final and plan To Amazon → "sent" for every
+ * Complete / Returned row whose To Amazon is not already sent.
+ * Does not touch Home/Prep destination, £/Unit, Units, Delivered, or Final.
  */
 export function planHomePrepSentUpdatesFromFinalSoldValues(opts: {
   values: unknown[][];
-  homePrepColIndex0: number;
+  toAmazonColIndex0: number;
   finalColIndex0: number;
+  /** @deprecated Ignored — sent is never written to Home/Prep. */
+  homePrepColIndex0?: number;
 }): HomePrepSentUpdate[] {
-  if (opts.homePrepColIndex0 < 0 || opts.finalColIndex0 < 0) return [];
+  if (opts.toAmazonColIndex0 < 0 || opts.finalColIndex0 < 0) return [];
   const out: HomePrepSentUpdate[] = [];
   for (let r = 1; r < opts.values.length; r++) {
     const row = opts.values[r] ?? [];
@@ -891,11 +952,11 @@ export function planHomePrepSentUpdatesFromFinalSoldValues(opts: {
       isPurchaseSheetFinalComplete(finalRaw) ||
       isPurchaseSheetFinalReturned(finalRaw);
     if (!soldThrough) continue;
-    const homeRaw = row[opts.homePrepColIndex0];
-    if (isPurchaseSheetHomePrepSent(homeRaw)) continue;
+    const toAmzRaw = row[opts.toAmazonColIndex0];
+    if (isPurchaseSheetToAmazonSent(toAmzRaw)) continue;
     out.push({
       sheetRow: r + 1,
-      homePrepColIndex0: opts.homePrepColIndex0,
+      toAmazonColIndex0: opts.toAmazonColIndex0,
       asin: '',
       orderRef: '',
       qty: 0,
@@ -906,8 +967,119 @@ export function planHomePrepSentUpdatesFromFinalSoldValues(opts: {
 }
 
 /**
+ * Repair mistaken Home/Prep="sent": restore HOME|PREP CENTER destination and
+ * migrate "sent" onto To Amazon when needed.
+ *
+ * Signals (in order):
+ * 1) Blue30 Order Ref+ASIN match → PREP CENTER
+ * 2) Blue30 ASIN-only presence → PREP CENTER
+ * 3) Else → HOME (non-prep / no Blue30 signal)
+ *
+ * Does not touch Final, Units, £/Unit, or Delivered.
+ */
+export function planHomePrepDestinationRestoreFromMistakenSent(opts: {
+  values: unknown[][];
+  homePrepColIndex0: number;
+  toAmazonColIndex0: number;
+  blue30Arrived?: Blue30ArrivedLine[];
+}): {
+  restoreUpdates: HomePrepDestinationRestoreUpdate[];
+  migrateSentUpdates: HomePrepSentUpdate[];
+} {
+  const restoreUpdates: HomePrepDestinationRestoreUpdate[] = [];
+  const migrateSentUpdates: HomePrepSentUpdate[] = [];
+  if (opts.homePrepColIndex0 < 0) {
+    return { restoreUpdates, migrateSentUpdates };
+  }
+
+  const header = (opts.values[0] ?? []).map((h) => String(h ?? ''));
+  const asinIdx = findAsinColumnIndex(header);
+  const orderIdx = findHeaderColumnIndex(header, [
+    'Order Num',
+    'Order Number',
+    'Order #',
+    'Order Reference',
+    'Order Ref',
+  ]);
+
+  const blue30 = opts.blue30Arrived ?? [];
+  const blue30ByOrderAsin = new Set<string>();
+  const blue30Asins = new Set<string>();
+  for (const b of blue30) {
+    const asin = b.asin.trim().toUpperCase();
+    if (!asin) continue;
+    blue30Asins.add(asin);
+    const ord = normOrderRef(b.orderRef);
+    if (ord) blue30ByOrderAsin.add(`${ord}|${asin}`);
+  }
+
+  for (let r = 1; r < opts.values.length; r++) {
+    const row = opts.values[r] ?? [];
+    const homeRaw = row[opts.homePrepColIndex0];
+    if (!isPurchaseSheetToAmazonSent(homeRaw)) continue;
+
+    const sheetRow = r + 1;
+    const asin =
+      asinIdx >= 0
+        ? String(row[asinIdx] ?? '')
+            .trim()
+            .toUpperCase()
+        : '';
+    const orderRef =
+      orderIdx >= 0 ? String(row[orderIdx] ?? '').trim() : '';
+    const ord = normOrderRef(orderRef);
+
+    let destination: 'HOME' | 'PREP CENTER' = 'HOME';
+    let match: HomePrepDestinationRestoreUpdate['match'] = 'default_home';
+    if (asin && ord && blue30ByOrderAsin.has(`${ord}|${asin}`)) {
+      destination = 'PREP CENTER';
+      match = 'blue30_order';
+    } else if (asin && blue30Asins.has(asin)) {
+      destination = 'PREP CENTER';
+      match = 'blue30_asin';
+    } else if (
+      // Loose Blue30 order match when ASIN aligns via orderRefsLooselyMatch
+      asin &&
+      blue30.some(
+        (b) =>
+          b.asin.trim().toUpperCase() === asin &&
+          orderRefsLooselyMatch(orderRef, b.orderRef),
+      )
+    ) {
+      destination = 'PREP CENTER';
+      match = 'blue30_order';
+    }
+
+    restoreUpdates.push({
+      sheetRow,
+      homePrepColIndex0: opts.homePrepColIndex0,
+      destination,
+      asin,
+      orderRef,
+      match,
+    });
+
+    if (
+      opts.toAmazonColIndex0 >= 0 &&
+      !isPurchaseSheetToAmazonSent(row[opts.toAmazonColIndex0])
+    ) {
+      migrateSentUpdates.push({
+        sheetRow,
+        toAmazonColIndex0: opts.toAmazonColIndex0,
+        asin,
+        orderRef,
+        qty: 0,
+        reason: 'migrate_home_prep',
+      });
+    }
+  }
+
+  return { restoreUpdates, migrateSentUpdates };
+}
+
+/**
  * Plan idempotent Final → Complete writes from Amazon fulfilled sales.
- * Eligible = Delivered=Yes rows with Home/Prep=sent (or just-marked sent), not
+ * Eligible = Delivered=Yes rows with To Amazon=sent (or just-marked sent), not
  * already Complete / protected. Match Order Ref+ASIN when sale refs align,
  * else ASIN FIFO oldest first. Does not touch £/Unit, Units, Delivered, Home/Prep.
  */
@@ -941,8 +1113,8 @@ export function planFinalCompleteUpdatesFromSold(opts: {
       );
       continue;
     }
-    // Only units that made it into Amazon (sent) can be sold-through.
-    if (line.homePrep !== 'sent') continue;
+    // Only units that made it into Amazon (To Amazon=sent) can be sold-through.
+    if (!line.toAmazonSent) continue;
     const list = byAsin.get(asin) ?? [];
     list.push({ ...line, claimed: false });
     byAsin.set(asin, list);
@@ -1033,7 +1205,7 @@ export function planFinalReturnedUpdatesFromReturns(opts: {
     // Only undo sold-through Complete rows — never overwrite Ebay / blank / etc.
     if (!line.finalComplete) continue;
     if (isPurchaseSheetFinalReturned(line.finalRaw)) continue;
-    if (line.homePrep !== 'sent') continue;
+    if (!line.toAmazonSent) continue;
     const asin = line.asin.trim().toUpperCase();
     if (!asin) continue;
     const list = byAsin.get(asin) ?? [];
@@ -1152,37 +1324,30 @@ export function planFinalStatusFormatUpdatesFromValues(opts: {
 }
 
 /**
- * Scan Home/Prep and (when separate) To Amazon columns for "sent" and plan
- * Excel Complete green fill+text. Idempotent — callers may re-apply every sync.
+ * Scan To Amazon for "sent" and plan Excel Complete green fill+text.
+ * Does not format Home/Prep (destination column). Idempotent.
  */
 export function planSentStatusFormatUpdatesFromValues(opts: {
   values: unknown[][];
-  homePrepColIndex0: number;
   toAmazonColIndex0: number;
+  /** @deprecated Ignored — Home/Prep must not be greened for "sent". */
+  homePrepColIndex0?: number;
 }): SentStatusFormatUpdate[] {
-  const cols: number[] = [];
-  if (opts.homePrepColIndex0 >= 0) cols.push(opts.homePrepColIndex0);
-  if (
-    opts.toAmazonColIndex0 >= 0 &&
-    opts.toAmazonColIndex0 !== opts.homePrepColIndex0
-  ) {
-    cols.push(opts.toAmazonColIndex0);
-  }
-  if (cols.length === 0) return [];
+  if (opts.toAmazonColIndex0 < 0) return [];
 
   const out: SentStatusFormatUpdate[] = [];
   for (let r = 1; r < opts.values.length; r++) {
     const row = opts.values[r] ?? [];
-    for (const colIndex0 of cols) {
-      const fmt = resolvePurchaseSheetSentStatusFormat(row[colIndex0]);
-      if (!fmt) continue;
-      out.push({
-        sheetRow: r + 1,
-        colIndex0,
-        backgroundColor: fmt.backgroundColor,
-        foregroundColor: fmt.foregroundColor,
-      });
-    }
+    const fmt = resolvePurchaseSheetSentStatusFormat(
+      row[opts.toAmazonColIndex0],
+    );
+    if (!fmt) continue;
+    out.push({
+      sheetRow: r + 1,
+      colIndex0: opts.toAmazonColIndex0,
+      backgroundColor: fmt.backgroundColor,
+      foregroundColor: fmt.foregroundColor,
+    });
   }
   return out;
 }
@@ -1271,10 +1436,10 @@ export function planDeliveredYesUpdatesFromBlue30(opts: {
 /**
  * Build purchased + arrived-for-prep ASIN aggregates from the purchase sheet.
  *
- * Source of truth after Blue30→Delivered / Home/Prep→sent / Final→Complete sync:
+ * Source of truth after Blue30→Delivered / To Amazon→sent / Final→Complete sync:
  * - Purchased = Delivered ≠ Yes rows (in-transit)
- * - Arrived (prep candidates) = Delivered = Yes, Home/Prep ≠ sent, Final ≠ Complete/Returned
- * - Sheet-sent qty = Delivered = Yes, Home/Prep = sent, Final ≠ Complete/Returned
+ * - Arrived (prep candidates) = Delivered = Yes, To Amazon ≠ sent, Final ≠ Complete/Returned
+ * - Sheet-sent qty = Delivered = Yes, To Amazon = sent, Final ≠ Complete/Returned
  * - Final=Complete / Returned / protected rows leave every sheet stage.
  *
  * `blue30Arrived` is ignored for costing (kept optional for call-site compat).
@@ -1303,8 +1468,8 @@ export function buildSheetPurchasedAndArrivedByAsin(opts: {
     // Sold-through / returned / protected → gone from prep / sheet-sent.
     if (line.finalComplete) continue;
     if (isPurchaseSheetFinalProtected(line.finalRaw)) continue;
-    // Home/Prep=sent → already into Amazon; leave prep (Available/Sent tiles own them).
-    if (line.homePrep === 'sent') {
+    // To Amazon=sent → already into Amazon; leave prep (Available/Sent tiles own them).
+    if (line.toAmazonSent) {
       if (asin && line.qty > 0) {
         sheetSentByAsin.set(asin, (sheetSentByAsin.get(asin) ?? 0) + line.qty);
       }

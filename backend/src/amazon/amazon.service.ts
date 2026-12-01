@@ -4149,6 +4149,7 @@ export class AmazonService {
   ): Promise<{
     sentUpdated: number;
     balanceSentUpdated: number;
+    homePrepRestored: number;
     completeUpdated: number;
     returnedUpdated: number;
     deliveredUpdated: number;
@@ -4167,6 +4168,7 @@ export class AmazonService {
     const empty = {
       sentUpdated: 0,
       balanceSentUpdated: 0,
+      homePrepRestored: 0,
       completeUpdated: 0,
       returnedUpdated: 0,
       deliveredUpdated: 0,
@@ -4334,6 +4336,7 @@ export class AmazonService {
     return {
       sentUpdated: sync.sentUpdated,
       balanceSentUpdated: sync.balanceSentUpdated,
+      homePrepRestored: sync.homePrepRestored,
       completeUpdated: sync.completeUpdated,
       returnedUpdated: sync.returnedUpdated,
       deliveredUpdated: sync.updated,
