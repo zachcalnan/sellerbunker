@@ -18694,6 +18694,108 @@ try {
   }
 
   /**
+   * Rows for Amazon's Manage Your Sourcing Cost bulk file.
+   * One row per FNSKU. Cost is the latest unit cost ex VAT, not delivery, prep, or the selling price.
+   */
+  async buildAmazonSourcingCostCsv(orgId: string): Promise<string> {
+    const userIds = await this.getOrgAmazonAggregateUserIds(orgId);
+    const toNum = (value: unknown): number => {
+      if (value == null) return 0;
+      if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+      if (typeof value === 'string') {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : 0;
+      }
+      if (typeof value === 'object') {
+        const anyVal = value as { toNumber?: () => number; toString?: () => string };
+        if (typeof anyVal.toNumber === 'function') {
+          const n = anyVal.toNumber();
+          return Number.isFinite(n) ? n : 0;
+        }
+        if (typeof anyVal.toString === 'function') {
+          const n = Number(anyVal.toString());
+          return Number.isFinite(n) ? n : 0;
+        }
+      }
+      return 0;
+    };
+    const csvCell = (value: string) => {
+      if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+      return value;
+    };
+
+    const purchases = await this.prisma.purchase.findMany({
+      where: { userId: { in: userIds } },
+      orderBy: [{ purchaseDate: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        productId: true,
+        vatRatePct: true,
+        unitCostExVat: true,
+        unitCostIncVat: true,
+        product: { select: { sku: true, asin: true, costOfGoods: true } },
+      },
+    });
+    const latestByProduct = new Map<string, (typeof purchases)[number]>();
+    for (const row of purchases) {
+      if (!latestByProduct.has(row.productId)) latestByProduct.set(row.productId, row);
+    }
+
+    const skus = [
+      ...new Set(
+        [...latestByProduct.values()]
+          .map((row) => row.product.sku)
+          .filter((sku) => sku.length > 0),
+      ),
+    ];
+    const itemLines =
+      skus.length === 0
+        ? []
+        : await this.prisma.shipmentItemLine.findMany({
+            where: {
+              sellerSku: { in: skus },
+              fnsku: { not: '' },
+              shipment: { userId: { in: userIds } },
+            },
+            select: { sellerSku: true, fnsku: true, asin: true },
+          });
+    const fnskusBySku = new Map<string, Set<string>>();
+    const asinByFnsku = new Map<string, string>();
+    for (const line of itemLines) {
+      const set = fnskusBySku.get(line.sellerSku) ?? new Set<string>();
+      set.add(line.fnsku);
+      fnskusBySku.set(line.sellerSku, set);
+      if (line.asin) asinByFnsku.set(`${line.sellerSku}\0${line.fnsku}`, line.asin);
+    }
+
+    const lines = ['ASIN,FNSKU,Seller Cost - New'];
+    for (const row of latestByProduct.values()) {
+      const ex = toNum(row.unitCostExVat);
+      const inc = toNum(row.unitCostIncVat);
+      const vat = toNum(row.vatRatePct);
+      const fromEntry =
+        ex > 0 ? ex : inc > 0 ? (vat > 0 ? inc / (1 + vat / 100) : inc) : 0;
+      const cost = fromEntry > 0 ? fromEntry : toNum(row.product.costOfGoods);
+      if (!(cost > 0)) continue;
+      const costText = (Math.round(cost * 100) / 100).toFixed(2);
+      const fnskus = [...(fnskusBySku.get(row.product.sku) ?? [])].sort();
+      if (fnskus.length === 0) {
+        const asin = row.product.asin?.trim() ?? '';
+        if (!asin) continue;
+        lines.push(`${csvCell(asin)},,${costText}`);
+        continue;
+      }
+      for (const fnsku of fnskus) {
+        const asin =
+          row.product.asin?.trim() ||
+          asinByFnsku.get(`${row.product.sku}\0${fnsku}`) ||
+          '';
+        lines.push(`${csvCell(asin)},${csvCell(fnsku)},${costText}`);
+      }
+    }
+    return `${lines.join('\n')}\n`;
+  }
+
+  /**
    * List inventory SKUs that have no cost entries in the DB (no Purchase rows and no/zero Product.costOfGoods).
    * Used for the "Missing" tab so users can add COGS; once they save, the SKU moves to All/Complete.
    */

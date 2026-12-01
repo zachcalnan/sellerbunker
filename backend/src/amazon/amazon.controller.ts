@@ -1554,6 +1554,25 @@ ping() {
   }
 
   /**
+   * CSV for Amazon Manage Your Sourcing Cost: ASIN, FNSKU, Seller Cost - New.
+   * Unit cost ex VAT only (no delivery, prep, or selling price).
+   */
+  @UseGuards(ClerkAuthGuard)
+  @Get('cost-of-goods/amazon-sourcing-cost.csv')
+  async downloadAmazonSourcingCost(
+    @Req() req: { user: { orgId: string } },
+    @Res() res: Response,
+  ) {
+    const csv = await this.amazonService.buildAmazonSourcingCostCsv(req.user.orgId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="amazon-sourcing-cost.csv"',
+    );
+    res.send(csv);
+  }
+
+  /**
    * Cost of Goods: list inventory SKUs that have no cost entries in the DB
    * (no Purchase rows and no/zero Product.costOfGoods). Paginated with take/skip.
    *
