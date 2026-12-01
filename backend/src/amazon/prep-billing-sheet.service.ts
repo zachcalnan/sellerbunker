@@ -4,7 +4,7 @@ import { RedisService } from '../redis/redis.service';
 import { GoogleSheetsClient } from './google-sheets.client';
 
 const SPREADSHEET_ID = '1LOELZ22INpHa0_4eLLEbNxtseBovRJ-YVP_osTFsVfU';
-const CACHE_KEY = 'prep-billing:last-3-months:v2';
+const CACHE_KEY = 'prep-billing:last-3-months:v3';
 /** Prep centre bills are ex VAT. User is not VAT registered, so the cost is the gross amount. */
 const PREP_BILLING_VAT_RATE = 0.2;
 const CACHE_TTL_SEC = 12 * 60 * 60;
@@ -172,12 +172,12 @@ export class PrepBillingSheetService {
     try {
       const [unitsRow, billCell] = await Promise.all([
         this.sheets.getValues(`'${name}'!BS5:BT5`, SPREADSHEET_ID),
-        this.sheets.getValues(`'${name}'!FX3`, SPREADSHEET_ID),
+        this.sheets.getValues(`'${name}'!FZ3`, SPREADSHEET_ID),
       ]);
       const unitsSent = parsePrepBillingQty(unitsRow?.[0]?.[1]);
       let cost = parsePrepBillingMoney(billCell?.[0]?.[0]);
       if (cost == null) {
-        const fallback = await this.sheets.getValues(`'${name}'!FX5`, SPREADSHEET_ID);
+        const fallback = await this.sheets.getValues(`'${name}'!FZ5`, SPREADSHEET_ID);
         cost = parsePrepBillingMoney(fallback?.[0]?.[0]);
       }
       cost = prepBillingIncVat(cost);
