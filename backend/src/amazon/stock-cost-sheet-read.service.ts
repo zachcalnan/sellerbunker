@@ -424,7 +424,7 @@ export class StockCostSheetReadService {
       }
       if (sync.sentUpdated > 0) {
         syncParts.push(
-          `synced Home/Prep=${HOME_PREP_SENT_VALUE} on ${sync.sentUpdated} row(s)`,
+          `synced To Amazon=${TO_AMAZON_SENT_VALUE} on ${sync.sentUpdated} row(s)`,
         );
       }
       if (sync.completeUpdated > 0) {
