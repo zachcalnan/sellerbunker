@@ -148,7 +148,7 @@ export default function PrepCenterPage() {
   return (
     <div className="flex flex-col gap-6 p-6">
       <SignedOut>
-        <SignInButtonWithReturn />
+        <SignInButtonWithReturn>Sign in</SignInButtonWithReturn>
       </SignedOut>
       <SignedIn>
         <div className="flex flex-wrap items-end justify-between gap-3">
