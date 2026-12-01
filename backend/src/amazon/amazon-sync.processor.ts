@@ -562,7 +562,7 @@ export class AmazonSyncProcessor extends WorkerHost {
       // org only. Looping every subscribed org re-reads the same sheet and
       // burns Sheets API quota.
       this.logger.log(
-        '[AmazonSync] Running purchase-sheet stage sync (hourly: shipment→sent, sales→Complete)',
+        '[AmazonSync] Running purchase-sheet stage sync (hourly: shipment→sent, sales-balance, sales→Complete)',
       );
       const email =
         (process.env.PURCHASE_SHEET_STAGE_SYNC_EMAIL ?? '').trim() ||
@@ -594,7 +594,7 @@ export class AmazonSyncProcessor extends WorkerHost {
         const out =
           await this.amazonService.syncPurchaseSheetStagesForOrg(orgId);
         this.logger.log(
-          `[AmazonSync] purchase-sheet-stage-sync org=${orgId}: sent=${out.sentUpdated} complete=${out.completeUpdated} returned=${out.returnedUpdated} delivered=${out.deliveredUpdated} formats=${out.formatsUpdated} sentFormats=${out.sentFormatsUpdated} shippedAsins=${out.shippedAsinCount} soldAsins=${out.soldAsinCount}`,
+          `[AmazonSync] purchase-sheet-stage-sync org=${orgId}: sent=${out.sentUpdated} balanceSent=${out.balanceSentUpdated} complete=${out.completeUpdated} returned=${out.returnedUpdated} delivered=${out.deliveredUpdated} formats=${out.formatsUpdated} sentFormats=${out.sentFormatsUpdated} oldSent=${out.oldSentUpdated} sepSent=${out.septemberSentUpdated} shippedAsins=${out.shippedAsinCount} soldAsins=${out.soldAsinCount}`,
         );
         if (out.errors.length > 0) {
           this.logger.warn(

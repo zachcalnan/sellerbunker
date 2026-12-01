@@ -1,6 +1,7 @@
 /**
  * One-off: force CURRENT ORDERS sheet stage sync for the sheet-owner org.
  * - Home/Prep / To Amazon → sent from FBA shipment evidence (SHIPPED+)
+ * - Sales-balance catch-up for old Delivered=Yes gaps (sold ≫ sheet sent)
  * - Final → Complete from fulfilled sales (ASIN FIFO on sent rows)
  *
  * Usage (from `backend/` or inside the API container):
@@ -64,7 +65,7 @@ async function main() {
     }
 
     console.log(
-      `Forcing CURRENT ORDERS stage sync for org ${targetOrgId} (shipment→sent, sales→Complete)…`,
+      `Forcing CURRENT ORDERS stage sync for org ${targetOrgId} (shipment→sent, sales-balance, sales→Complete)…`,
     );
     const sync = await amazon.syncPurchaseSheetStagesForOrg(targetOrgId);
     console.log(
@@ -73,10 +74,15 @@ async function main() {
           orgId: targetOrgId,
           deliveredUpdated: sync.deliveredUpdated,
           homePrepSentUpdated: sync.sentUpdated,
+          balanceSentUpdated: sync.balanceSentUpdated,
           completeUpdated: sync.completeUpdated,
           returnedUpdated: sync.returnedUpdated,
           formatsUpdated: sync.formatsUpdated,
           sentFormatsUpdated: sync.sentFormatsUpdated,
+          septemberSentUpdated: sync.septemberSentUpdated,
+          oldSentUpdated: sync.oldSentUpdated,
+          septemberCompleteUpdated: sync.septemberCompleteUpdated,
+          oldCompleteUpdated: sync.oldCompleteUpdated,
           shippedAsinCount: sync.shippedAsinCount,
           soldAsinCount: sync.soldAsinCount,
           errors: sync.errors,
@@ -86,7 +92,10 @@ async function main() {
       ),
     );
     console.log(
-      `Flipped: sent=${sync.sentUpdated} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated} sentGreen=${sync.sentFormatsUpdated}`,
+      `Flipped: sent=${sync.sentUpdated} (balance=${sync.balanceSentUpdated}) Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated} sentGreen=${sync.sentFormatsUpdated}`,
+    );
+    console.log(
+      `Old/Sep: sent old=${sync.oldSentUpdated} Sep=${sync.septemberSentUpdated}; Complete old=${sync.oldCompleteUpdated} Sep=${sync.septemberCompleteUpdated}`,
     );
   } finally {
     await app.close();

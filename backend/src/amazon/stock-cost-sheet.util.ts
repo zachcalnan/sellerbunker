@@ -9,9 +9,11 @@
  * Blue30 Quantity Received is NOT a second cost pile — it only drives a sync that
  * flips matching purchase-sheet Delivered → Yes.
  *
- * Home/Prep / To Amazon → "sent" only from FBA inbound shipment evidence
- * (quantity shipped/received on SHIPPED+ shipments), FIFO by ASIN — not from
- * generic inventory available+inbound.
+ * Home/Prep / To Amazon → "sent" priority:
+ *   1) FBA inbound shipment evidence (SHIPPED+ qty), FIFO by ASIN
+ *   2) Sales-balance catch-up for old Delivered=Yes gaps when fulfilled sold
+ *      qty exceeds sheet sent+Complete (see planHomePrepSentUpdatesFromSalesBalance)
+ * Never from generic inventory available+inbound alone on recent rows.
  *
  * Final → Complete only from fulfilled Amazon sales, FIFO on sent rows.
  * Sold-through Final=Complete/Returned rows may still backfill Home/Prep=sent
@@ -587,7 +589,18 @@ export type HomePrepSentUpdate = {
   asin: string;
   orderRef: string;
   qty: number;
+  /** Why this row was planned sent (reporting / tests). */
+  reason?: 'shipment' | 'sales_balance' | 'final_sold' | 'to_amazon_mirror';
+  /** Purchase-sheet date when known (balance age reporting). */
+  purchaseDate?: Date | null;
 };
+
+/**
+ * Minimum purchase age (days) before sales-balance may mark Home/Prep=sent.
+ * Keeps recent Delivered=Yes prep stock from Otamatone-style false positives
+ * when all-time sold ≫ sheet-sent (other lots / missing history).
+ */
+export const SALES_BALANCE_MIN_PURCHASE_AGE_DAYS = 75;
 
 export type FinalCompleteUpdate = {
   /** 1-based sheet row */
@@ -597,6 +610,7 @@ export type FinalCompleteUpdate = {
   orderRef: string;
   qty: number;
   match: 'order_asin' | 'asin';
+  purchaseDate?: Date | null;
 };
 
 export type FinalReturnedUpdate = {
@@ -695,6 +709,140 @@ export function planHomePrepSentUpdatesFromShipments(opts: {
         asin: line.asin,
         orderRef: line.orderRef,
         qty: line.qty,
+        reason: 'shipment',
+        purchaseDate: line.purchaseDate,
+      });
+      remaining -= line.qty;
+    }
+  }
+
+  return updates;
+}
+
+/**
+ * Historical catch-up when FBA shipment rows are missing from DB but units
+ * clearly sold through: for each ASIN, if fulfilled sold qty exceeds qty
+ * already marked sent / Complete / Returned on the sheet, FIFO-mark the
+ * oldest Delivered=Yes open (not-sent) rows as sent.
+ *
+ * Conservatism (avoid marking recent prep stock):
+ * - Never touches Delivered≠Yes.
+ * - Only rows with purchaseDate older than minPurchaseAgeDays (default 75).
+ * - Rows with missing purchaseDate are skipped.
+ * - Shipment planner must run first; pass excludeSheetRows for rows already
+ *   covered by shipment evidence in this pass.
+ * - Optional amazonHeldByAsin: when held===0 and sold ≥ alreadySent + old
+ *   open qty, budget expands to clear all age-eligible open rows (empty
+ *   FBA + sales cover the sheet gap). When held>0, budget stays sold−sent.
+ *
+ * Does not touch £/Unit, Units, Delivered, or Final (Complete runs after).
+ */
+export function planHomePrepSentUpdatesFromSalesBalance(opts: {
+  purchaseDelivered: SheetCostLine[];
+  homePrepColIndex0: number;
+  soldByAsin: Map<string, number>;
+  /** Optional Amazon available+inbound by ASIN (held===0 unlocks full old gap). */
+  amazonHeldByAsin?: Map<string, number>;
+  /** Skip rows already planned sent this pass (e.g. shipment evidence). */
+  excludeSheetRows?: ReadonlySet<number>;
+  /** Default SALES_BALANCE_MIN_PURCHASE_AGE_DAYS. */
+  minPurchaseAgeDays?: number;
+  /** Clock for age checks (tests). */
+  now?: Date;
+}): HomePrepSentUpdate[] {
+  if (opts.homePrepColIndex0 < 0) return [];
+
+  const minAgeDays = Math.max(
+    0,
+    Math.floor(
+      opts.minPurchaseAgeDays ?? SALES_BALANCE_MIN_PURCHASE_AGE_DAYS,
+    ),
+  );
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const maxPurchaseMs = nowMs - minAgeDays * 24 * 60 * 60 * 1000;
+  const excluded = opts.excludeSheetRows ?? new Set<number>();
+
+  const updates: HomePrepSentUpdate[] = [];
+  const seenRows = new Set<number>();
+
+  const alreadySentByAsin = new Map<string, number>();
+  const openByAsin = new Map<string, SheetCostLine[]>();
+
+  for (const line of opts.purchaseDelivered) {
+    const asin = line.asin.trim().toUpperCase();
+    if (!asin) continue;
+    if (seenRows.has(line.sheetRow)) continue;
+
+    // Rows already planned sent this pass (shipment evidence) consume budget
+    // like sheet-sent, but are not re-planned.
+    if (excluded.has(line.sheetRow)) {
+      alreadySentByAsin.set(
+        asin,
+        (alreadySentByAsin.get(asin) ?? 0) + line.qty,
+      );
+      continue;
+    }
+
+    if (
+      line.finalComplete ||
+      isPurchaseSheetFinalProtected(line.finalRaw) ||
+      line.homePrep === 'sent'
+    ) {
+      alreadySentByAsin.set(
+        asin,
+        (alreadySentByAsin.get(asin) ?? 0) + line.qty,
+      );
+      continue;
+    }
+
+    // Age gate: only historical Delivered gaps.
+    if (!line.purchaseDate) continue;
+    if (line.purchaseDate.getTime() > maxPurchaseMs) continue;
+
+    const list = openByAsin.get(asin) ?? [];
+    list.push(line);
+    openByAsin.set(asin, list);
+  }
+
+  for (const [asin, lines] of openByAsin) {
+    const sold = Math.max(0, Math.floor(opts.soldByAsin.get(asin) ?? 0));
+    const already = Math.max(0, Math.floor(alreadySentByAsin.get(asin) ?? 0));
+    let budget = Math.max(0, sold - already);
+
+    const openQty = lines.reduce((s, l) => s + l.qty, 0);
+    const heldRaw = opts.amazonHeldByAsin?.get(asin);
+    if (
+      heldRaw !== undefined &&
+      Math.max(0, Math.floor(heldRaw)) === 0 &&
+      sold >= already + openQty &&
+      openQty > 0
+    ) {
+      // Empty FBA + sales cover already-sent + old open → clear the gap.
+      budget = Math.max(budget, openQty);
+    }
+
+    if (!(budget > 0)) continue;
+
+    const ordered = [...lines].sort((a, b) => {
+      const at = a.purchaseDate?.getTime() ?? 0;
+      const bt = b.purchaseDate?.getTime() ?? 0;
+      if (at !== bt) return at - bt;
+      return a.sheetRow - b.sheetRow;
+    });
+
+    let remaining = budget;
+    for (const line of ordered) {
+      if (remaining <= 0) break;
+      if (seenRows.has(line.sheetRow)) continue;
+      seenRows.add(line.sheetRow);
+      updates.push({
+        sheetRow: line.sheetRow,
+        homePrepColIndex0: opts.homePrepColIndex0,
+        asin: line.asin,
+        orderRef: line.orderRef,
+        qty: line.qty,
+        reason: 'sales_balance',
+        purchaseDate: line.purchaseDate,
       });
       remaining -= line.qty;
     }
@@ -712,7 +860,7 @@ export function planHomePrepSentUpdatesFromAmazonHeld(opts: {
   purchaseDelivered: SheetCostLine[];
   homePrepColIndex0: number;
   amazonHeldByAsin: Map<string, number>;
-  /** Ignored — sales alone must not mark sent. */
+  /** Ignored here — use planHomePrepSentUpdatesFromSalesBalance for sales. */
   soldByAsin?: Map<string, number>;
 }): HomePrepSentUpdate[] {
   return planHomePrepSentUpdatesFromShipments({
@@ -751,6 +899,7 @@ export function planHomePrepSentUpdatesFromFinalSoldValues(opts: {
       asin: '',
       orderRef: '',
       qty: 0,
+      reason: 'final_sold',
     });
   }
   return out;
@@ -817,6 +966,7 @@ export function planFinalCompleteUpdatesFromSold(opts: {
       orderRef: line.orderRef,
       qty: line.qty,
       match,
+      purchaseDate: line.purchaseDate,
     });
   };
 

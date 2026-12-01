@@ -4138,81 +4138,109 @@ export class AmazonService {
   }
 
   /**
-   * Force CURRENT ORDERS stage sync for one org: shipment→sent, sales→Complete
-   * (FIFO), returns, sold⇒sent backfill, Final colors. Cheap DB reads + Sheets
-   * writes; no SP-API. Used by the hourly job and one-shot backfill script.
+   * Force CURRENT ORDERS stage sync for one org: shipment→sent, sales-balance
+   * catch-up for old Delivered gaps, sales→Complete (FIFO), returns,
+   * sold⇒sent backfill, Final colors. Cheap DB reads + Sheets writes; no SP-API.
+   * Used by the hourly job and one-shot backfill script.
    */
   async syncPurchaseSheetStagesForOrg(
     orgId: string,
     marketplaceId?: string,
   ): Promise<{
     sentUpdated: number;
+    balanceSentUpdated: number;
     completeUpdated: number;
     returnedUpdated: number;
     deliveredUpdated: number;
     formatsUpdated: number;
     sentFormatsUpdated: number;
+    /** Rows flipped to sent whose purchase date is in September (any year). */
+    septemberSentUpdated: number;
+    /** Balance/shipment sent flips with purchase age ≥ 75 days. */
+    oldSentUpdated: number;
+    septemberCompleteUpdated: number;
+    oldCompleteUpdated: number;
     errors: string[];
     shippedAsinCount: number;
     soldAsinCount: number;
   }> {
+    const empty = {
+      sentUpdated: 0,
+      balanceSentUpdated: 0,
+      completeUpdated: 0,
+      returnedUpdated: 0,
+      deliveredUpdated: 0,
+      formatsUpdated: 0,
+      sentFormatsUpdated: 0,
+      septemberSentUpdated: 0,
+      oldSentUpdated: 0,
+      septemberCompleteUpdated: 0,
+      oldCompleteUpdated: 0,
+      errors: ['No Amazon users for org'] as string[],
+      shippedAsinCount: 0,
+      soldAsinCount: 0,
+    };
+
     const [aggUserIds, memberUserIds] = await Promise.all([
       this.getOrgAmazonAggregateUserIds(orgId),
       this.getOrgMemberUserIds(orgId),
     ]);
     const userIds = aggUserIds.length > 0 ? aggUserIds : memberUserIds;
     if (userIds.length === 0) {
-      return {
-        sentUpdated: 0,
-        completeUpdated: 0,
-        returnedUpdated: 0,
-        deliveredUpdated: 0,
-        formatsUpdated: 0,
-        sentFormatsUpdated: 0,
-        errors: ['No Amazon users for org'],
-        shippedAsinCount: 0,
-        soldAsinCount: 0,
-      };
+      return empty;
     }
 
     const marketplaceFilter = this.resolveMarketplaceFilter(marketplaceId);
-    const [shippedByAsin, soldRows, returnedRows] = await Promise.all([
-      this.buildShippedByAsinFromShipments(userIds),
-      (this.prisma as any).orderItem
-        .groupBy({
-          by: ['asin'],
+    const [shippedByAsin, soldRows, returnedRows, inventoryRows] =
+      await Promise.all([
+        this.buildShippedByAsinFromShipments(userIds),
+        (this.prisma as any).orderItem
+          .groupBy({
+            by: ['asin'],
+            where: {
+              userId: { in: userIds },
+              asin: { not: null },
+              quantity: { gt: 0 },
+              marketplace: marketplaceFilter,
+              order: {
+                amazonOrderStatus: {
+                  notIn: PRISMA_EXCLUDED_AMAZON_ORDER_STATUSES,
+                },
+              },
+            },
+            _sum: { quantity: true },
+          })
+          .catch(() => [] as unknown[]),
+        (this.prisma as any).orderItem
+          .groupBy({
+            by: ['asin'],
+            where: {
+              userId: { in: userIds },
+              asin: { not: null },
+              quantity: { gt: 0 },
+              marketplace: marketplaceFilter,
+              order: {
+                amazonOrderStatus: {
+                  in: PRISMA_RETURNED_AMAZON_ORDER_STATUSES,
+                },
+              },
+            },
+            _sum: { quantity: true },
+          })
+          .catch(() => [] as unknown[]),
+        this.prisma.product.findMany({
           where: {
             userId: { in: userIds },
             asin: { not: null },
-            quantity: { gt: 0 },
-            marketplace: marketplaceFilter,
-            order: {
-              amazonOrderStatus: {
-                notIn: PRISMA_EXCLUDED_AMAZON_ORDER_STATUSES,
-              },
+          },
+          select: {
+            asin: true,
+            inventory: {
+              select: { availableQty: true, inboundQty: true },
             },
           },
-          _sum: { quantity: true },
-        })
-        .catch(() => [] as unknown[]),
-      (this.prisma as any).orderItem
-        .groupBy({
-          by: ['asin'],
-          where: {
-            userId: { in: userIds },
-            asin: { not: null },
-            quantity: { gt: 0 },
-            marketplace: marketplaceFilter,
-            order: {
-              amazonOrderStatus: {
-                in: PRISMA_RETURNED_AMAZON_ORDER_STATUSES,
-              },
-            },
-          },
-          _sum: { quantity: true },
-        })
-        .catch(() => [] as unknown[]),
-    ]);
+        }),
+      ]);
 
     const soldByAsin = new Map<string, number>();
     for (const r of soldRows as {
@@ -4241,13 +4269,53 @@ export class AmazonService {
       returnedByAsin.set(asin, (returnedByAsin.get(asin) ?? 0) + qty);
     }
 
+    // available+inbound for sales-balance held===0 catch-up (not shipment evidence).
+    const amazonHeldByAsin = new Map<string, number>();
+    for (const p of inventoryRows) {
+      const asin = String(p.asin ?? '')
+        .trim()
+        .toUpperCase();
+      if (!asin) continue;
+      const held =
+        Math.max(0, Math.floor(Number(p.inventory?.availableQty) || 0)) +
+        Math.max(0, Math.floor(Number(p.inventory?.inboundQty) || 0));
+      // Include zeros so balance can see held===0; missing ASIN ≠ held 0.
+      amazonHeldByAsin.set(
+        asin,
+        (amazonHeldByAsin.get(asin) ?? 0) + held,
+      );
+    }
+
     const sync =
       await this.stockCostSheetRead.syncBlue30ReceivedToPurchaseDelivered({
         force: true,
         shippedByAsin,
+        amazonHeldByAsin,
         soldByAsin,
         returnedByAsin,
       });
+
+    const now = Date.now();
+    const oldCutoffMs = now - 75 * 24 * 60 * 60 * 1000;
+    const isSeptember = (d: Date | null | undefined) =>
+      d != null && d.getMonth() === 8; // September
+    const isOld = (d: Date | null | undefined) =>
+      d != null && d.getTime() <= oldCutoffMs;
+
+    let septemberSentUpdated = 0;
+    let oldSentUpdated = 0;
+    for (const u of sync.sentUpdates) {
+      const d = u.purchaseDate ?? null;
+      if (isSeptember(d)) septemberSentUpdated += 1;
+      if (isOld(d)) oldSentUpdated += 1;
+    }
+    let septemberCompleteUpdated = 0;
+    let oldCompleteUpdated = 0;
+    for (const u of sync.completeUpdates) {
+      const d = u.purchaseDate ?? null;
+      if (isSeptember(d)) septemberCompleteUpdated += 1;
+      if (isOld(d)) oldCompleteUpdated += 1;
+    }
 
     // Refresh pipeline cache so dashboard tiles match the sheet.
     try {
@@ -4265,11 +4333,16 @@ export class AmazonService {
 
     return {
       sentUpdated: sync.sentUpdated,
+      balanceSentUpdated: sync.balanceSentUpdated,
       completeUpdated: sync.completeUpdated,
       returnedUpdated: sync.returnedUpdated,
       deliveredUpdated: sync.updated,
       formatsUpdated: sync.formatsUpdated,
       sentFormatsUpdated: sync.sentFormatsUpdated,
+      septemberSentUpdated,
+      oldSentUpdated,
+      septemberCompleteUpdated,
+      oldCompleteUpdated,
       errors: sync.errors,
       shippedAsinCount: shippedByAsin.size,
       soldAsinCount: soldByAsin.size,
@@ -4657,6 +4730,7 @@ export class AmazonService {
 
     const sheet = await this.stockCostSheetRead.getPurchasedAndArrivedByAsin({
       shippedByAsin,
+      amazonHeldByAsin,
       soldByAsin,
       returnedByAsin,
       awaitSync: opts?.awaitSheetSync === true,

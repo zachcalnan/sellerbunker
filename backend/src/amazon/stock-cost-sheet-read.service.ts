@@ -21,6 +21,7 @@ import {
   isPurchaseSheetFinalProtected,
   isPurchaseSheetHomePrepSent,
   planHomePrepSentUpdatesFromShipments,
+  planHomePrepSentUpdatesFromSalesBalance,
   planHomePrepSentUpdatesFromFinalSoldValues,
   PURCHASE_SHEET_COMPLETE_BG,
   PURCHASE_SHEET_COMPLETE_FG,
@@ -92,6 +93,9 @@ export type DeliveredSyncResult = {
   updates: DeliveredYesUpdate[];
   sentUpdated: number;
   sentUpdates: HomePrepSentUpdate[];
+  /** Subset of sentUpdates from sales-balance catch-up (not shipment). */
+  balanceSentUpdated: number;
+  balanceSentUpdates: HomePrepSentUpdate[];
   completeUpdated: number;
   completeUpdates: FinalCompleteUpdate[];
   returnedUpdated: number;
@@ -122,7 +126,10 @@ type SheetReadOpts = {
    * (SHIPPED+). Drives Home/Prep / To Amazon → "sent". Not inventory held.
    */
   shippedByAsin?: Map<string, number>;
-  /** @deprecated Use shippedByAsin — inventory held must not mark sent. */
+  /**
+   * Amazon available+inbound by ASIN for sales-balance held===0 catch-up.
+   * Must not be used as shipment evidence for marking sent.
+   */
   amazonHeldByAsin?: Map<string, number>;
   soldByAsin?: Map<string, number>;
   returnedByAsin?: Map<string, number>;
@@ -265,7 +272,8 @@ export class StockCostSheetReadService {
 
     try {
       const sync = await this.syncBlue30ReceivedToPurchaseDelivered({
-        shippedByAsin: opts?.shippedByAsin ?? opts?.amazonHeldByAsin,
+        shippedByAsin: opts?.shippedByAsin,
+        amazonHeldByAsin: opts?.amazonHeldByAsin,
         soldByAsin: opts?.soldByAsin,
         returnedByAsin: opts?.returnedByAsin,
       });
@@ -751,6 +759,8 @@ export class StockCostSheetReadService {
   /**
    * 1) Blue30 Quantity Received → CURRENT ORDERS Delivered=Yes
    * 2) FBA shipment evidence → Home/Prep (+ To Amazon) = "sent" on covered rows
+   * 2b) Sales-balance catch-up → Home/Prep=sent on old Delivered gaps when
+   *     fulfilled sold qty exceeds sheet sent+Complete (age-gated)
    * 3) Amazon fulfilled sales → Final = Complete on covered sent rows (green)
    * 4) Amazon returned/refunded → Final = Returned on covered Complete rows (red)
    * 5) Final Complete/Returned → Home/Prep=sent (sold ⇒ must have been sent)
@@ -766,7 +776,10 @@ export class StockCostSheetReadService {
     force?: boolean;
     /** FBA inbound shipped qty by ASIN — required for Home/Prep→sent. */
     shippedByAsin?: Map<string, number>;
-    /** @deprecated Use shippedByAsin. */
+    /**
+     * Amazon available+inbound by ASIN. Used only by sales-balance (held===0
+     * may clear old open gaps when sales cover them). Must NOT drive shipment sent.
+     */
     amazonHeldByAsin?: Map<string, number>;
     soldByAsin?: Map<string, number>;
     returnedByAsin?: Map<string, number>;
@@ -778,6 +791,8 @@ export class StockCostSheetReadService {
       updates: [],
       sentUpdated: 0,
       sentUpdates: [],
+      balanceSentUpdated: 0,
+      balanceSentUpdates: [],
       completeUpdated: 0,
       completeUpdates: [],
       returnedUpdated: 0,
@@ -823,6 +838,7 @@ export class StockCostSheetReadService {
     const errors: string[] = [];
     let deliveredUpdates: DeliveredYesUpdate[] = [];
     let sentUpdates: HomePrepSentUpdate[] = [];
+    let balanceSentUpdates: HomePrepSentUpdate[] = [];
     let completeUpdates: FinalCompleteUpdate[] = [];
     let returnedUpdates: FinalReturnedUpdate[] = [];
     let formatUpdates: FinalStatusFormatUpdate[] = [];
@@ -893,16 +909,39 @@ export class StockCostSheetReadService {
           errors.push('Blue30 Inbound sheet not configured');
         }
 
-        const shipped =
-          opts?.shippedByAsin ?? opts?.amazonHeldByAsin;
+        const shipped = opts?.shippedByAsin;
         const sold = opts?.soldByAsin;
         const returned = opts?.returnedByAsin;
-        if (shipped && homePrepColIndex0 >= 0) {
-          sentUpdates = planHomePrepSentUpdatesFromShipments({
-            purchaseDelivered: parsedPurchase.delivered,
-            homePrepColIndex0,
-            shippedByAsin: shipped,
-          });
+        const held = opts?.amazonHeldByAsin;
+
+        if (homePrepColIndex0 >= 0 && (shipped || sold)) {
+          if (shipped) {
+            sentUpdates = planHomePrepSentUpdatesFromShipments({
+              purchaseDelivered: parsedPurchase.delivered,
+              homePrepColIndex0,
+              shippedByAsin: shipped,
+            });
+          }
+
+          // Sales-balance catch-up after shipment evidence (excludes rows
+          // already covered this pass). Age-gated old Delivered=Yes only.
+          if (sold) {
+            balanceSentUpdates = planHomePrepSentUpdatesFromSalesBalance({
+              purchaseDelivered: parsedPurchase.delivered,
+              homePrepColIndex0,
+              soldByAsin: sold,
+              amazonHeldByAsin: held,
+              excludeSheetRows: new Set(sentUpdates.map((u) => u.sheetRow)),
+            });
+            if (balanceSentUpdates.length > 0) {
+              const seen = new Set(sentUpdates.map((u) => u.sheetRow));
+              for (const u of balanceSentUpdates) {
+                if (seen.has(u.sheetRow)) continue;
+                seen.add(u.sheetRow);
+                sentUpdates.push(u);
+              }
+            }
+          }
 
           // If Home/Prep is already sent but a separate To Amazon column is
           // blank, still write "sent" there (user-facing column).
@@ -922,6 +961,8 @@ export class StockCostSheetReadService {
                 asin: line.asin,
                 orderRef: line.orderRef,
                 qty: line.qty,
+                reason: 'to_amazon_mirror',
+                purchaseDate: line.purchaseDate,
               });
             }
           }
@@ -934,14 +975,18 @@ export class StockCostSheetReadService {
               toAmazonColIndex0,
               sentUpdates,
             });
+            const shipmentCount = sentUpdates.filter(
+              (u) => u.reason === 'shipment',
+            ).length;
+            const balanceCount = balanceSentUpdates.length;
             this.logger.log(
-              `Shipment→Home/Prep sync: set Home/Prep=${HOME_PREP_SENT_VALUE} on ${sentUpdates.length} CURRENT ORDERS row(s)`,
+              `Home/Prep→sent sync: set Home/Prep=${HOME_PREP_SENT_VALUE} on ${sentUpdates.length} row(s) (shipment=${shipmentCount} balance=${balanceCount})`,
             );
             purchaseValues = await this.sheets.getValues(`'${tab}'!A1:AZ`);
             parsedPurchase = parsePurchaseSheetStageRows(purchaseValues);
             errors.push(...parsedPurchase.errors);
           }
-        } else if (shipped && homePrepColIndex0 < 0) {
+        } else if ((shipped || sold) && homePrepColIndex0 < 0) {
           errors.push('CURRENT ORDERS: Home/Prep column not found');
         }
 
@@ -1105,6 +1150,8 @@ export class StockCostSheetReadService {
         updates: deliveredUpdates,
         sentUpdated: sentUpdates.length,
         sentUpdates,
+        balanceSentUpdated: balanceSentUpdates.length,
+        balanceSentUpdates,
         completeUpdated: completeUpdates.length,
         completeUpdates,
         returnedUpdated: returnedUpdates.length,
@@ -1128,6 +1175,8 @@ export class StockCostSheetReadService {
         updates: [],
         sentUpdated: 0,
         sentUpdates: [],
+        balanceSentUpdated: 0,
+        balanceSentUpdates: [],
         completeUpdated: 0,
         completeUpdates: [],
         returnedUpdated: 0,
@@ -1154,7 +1203,8 @@ export class StockCostSheetReadService {
   ): Promise<SheetStageSnapshots> {
     if (opts?.awaitSync) {
       const sync = await this.syncBlue30ReceivedToPurchaseDelivered({
-        shippedByAsin: opts?.shippedByAsin ?? opts?.amazonHeldByAsin,
+        shippedByAsin: opts?.shippedByAsin,
+        amazonHeldByAsin: opts?.amazonHeldByAsin,
         soldByAsin: opts?.soldByAsin,
         returnedByAsin: opts?.returnedByAsin,
       });

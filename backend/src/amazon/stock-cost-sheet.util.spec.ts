@@ -19,7 +19,9 @@ import {
   planSentStatusFormatUpdatesFromValues,
   planHomePrepSentUpdatesFromAmazonHeld,
   planHomePrepSentUpdatesFromShipments,
+  planHomePrepSentUpdatesFromSalesBalance,
   planHomePrepSentUpdatesFromFinalSoldValues,
+  SALES_BALANCE_MIN_PURCHASE_AGE_DAYS,
   PURCHASE_SHEET_COMPLETE_BG,
   PURCHASE_SHEET_COMPLETE_FG,
   PURCHASE_SHEET_COMPLETE_VALUE,
@@ -602,7 +604,7 @@ describe('stock-cost-sheet.util', () => {
     expect(updates).toEqual([]);
   });
 
-  it('Home/Prep=sent ignores sales alone — needs shipment evidence', () => {
+  it('Home/Prep=sent shipment planner ignores sales alone (use sales-balance)', () => {
     const purchase = parsePurchaseSheetStageRows([
       [
         'Date',
@@ -617,7 +619,7 @@ describe('stock-cost-sheet.util', () => {
       ['1/11/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
       ['2/11/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
     ]);
-    // Deprecated alias: soldByAsin must not expand coverage.
+    // Deprecated alias: soldByAsin must not expand shipment coverage.
     const updates = planHomePrepSentUpdatesFromAmazonHeld({
       purchaseDelivered: purchase.delivered,
       homePrepColIndex0: 5,
@@ -625,6 +627,187 @@ describe('stock-cost-sheet.util', () => {
       soldByAsin: new Map([['B0A', 4]]),
     });
     expect(updates).toEqual([]);
+  });
+
+  it('sales-balance marks oldest Delivered gaps when sold exceeds sheet sent', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      // ~90 days old — eligible
+      ['1/9/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
+      ['15/9/2026', 'B0A', 'O2', '6', '£5', 'PREP CENTER', 'Yes', ''],
+      // recent — must NOT balance-mark
+      ['20/11/2026', 'B0A', 'O3', '3', '£5', 'HOME', 'Yes', ''],
+      // not delivered
+      ['1/9/2026', 'B0A', 'O4', '5', '£5', 'HOME', 'No', ''],
+    ]);
+
+    const updates = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 4]]), // covers oldest O1 only
+      now,
+      minPurchaseAgeDays: SALES_BALANCE_MIN_PURCHASE_AGE_DAYS,
+    });
+
+    expect(updates.map((u) => u.sheetRow)).toEqual([2]); // O1
+    expect(updates[0]?.reason).toBe('sales_balance');
+    expect(updates.find((u) => u.sheetRow === 3)).toBeUndefined();
+    expect(updates.find((u) => u.sheetRow === 4)).toBeUndefined(); // recent
+  });
+
+  it('sales-balance is after shipment: excludes rows already planned sent', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['1/9/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
+      ['15/9/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
+    ]);
+
+    const shipment = planHomePrepSentUpdatesFromShipments({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      shippedByAsin: new Map([['B0A', 4]]), // covers O1
+    });
+    expect(shipment.map((u) => u.sheetRow)).toEqual([2]);
+
+    const balance = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 10]]), // O1(4) via shipment + O2(6) via balance
+      excludeSheetRows: new Set(shipment.map((u) => u.sheetRow)),
+      now,
+    });
+    // O1 excluded but still consumes sold budget; remaining 6 → O2.
+    expect(balance.map((u) => u.sheetRow)).toEqual([3]);
+    expect(balance.every((u) => u.reason === 'sales_balance')).toBe(true);
+
+    const noExtra = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 4]]), // only covers shipment O1
+      excludeSheetRows: new Set(shipment.map((u) => u.sheetRow)),
+      now,
+    });
+    expect(noExtra).toEqual([]);
+  });
+
+  it('sales-balance does not touch recent Delivered stock (Otamatone guard)', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['20/11/2026', 'B0A', 'O1', '10', '£5', 'HOME', 'Yes', ''],
+    ]);
+    const updates = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 999]]),
+      amazonHeldByAsin: new Map([['B0A', 0]]),
+      now,
+    });
+    expect(updates).toEqual([]);
+  });
+
+  it('sales-balance held===0 expands budget when sales cover old open gap', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const purchase = parsePurchaseSheetStageRows([
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['1/9/2026', 'B0A', 'O1', '4', '£5', 'sent', 'Yes', 'Complete'],
+      ['15/9/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
+    ]);
+    // sold=10 = alreadySent(4)+open(6); held=0 → clear O2 even though
+    // sold-alreadySent=6 exactly (same as primary). Use sold=10, already=4.
+    const updates = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 10]]),
+      amazonHeldByAsin: new Map([['B0A', 0]]),
+      now,
+    });
+    expect(updates.map((u) => u.sheetRow)).toEqual([3]);
+  });
+
+  it('sales-balance then Complete: FIFO marks sent then Complete on sold remainder', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const values = [
+      [
+        'Date',
+        'ASIN',
+        'Order Num',
+        'Units',
+        '£/Unit',
+        'Home/Prep',
+        'Delivered ',
+        'Final',
+      ],
+      ['1/9/2026', 'B0A', 'O1', '4', '£5', 'HOME', 'Yes', ''],
+      ['15/9/2026', 'B0A', 'O2', '6', '£5', 'HOME', 'Yes', ''],
+    ];
+    const purchase = parsePurchaseSheetStageRows(values);
+    // No shipment evidence
+    const shipment = planHomePrepSentUpdatesFromShipments({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      shippedByAsin: new Map([['B0A', 0]]),
+    });
+    expect(shipment).toEqual([]);
+
+    const balance = planHomePrepSentUpdatesFromSalesBalance({
+      purchaseDelivered: purchase.delivered,
+      homePrepColIndex0: 5,
+      soldByAsin: new Map([['B0A', 4]]),
+      now,
+    });
+    expect(balance.map((u) => u.sheetRow)).toEqual([2]);
+
+    // Simulate sheet after balance write
+    const afterSent = values.map((row, i) =>
+      i === 1 ? [...row.slice(0, 5), 'sent', ...row.slice(6)] : [...row],
+    );
+    const parsedAfter = parsePurchaseSheetStageRows(afterSent);
+    const complete = planFinalCompleteUpdatesFromSold({
+      purchaseDelivered: parsedAfter.delivered,
+      finalColIndex0: 7,
+      soldByAsin: new Map([['B0A', 4]]),
+    });
+    expect(complete.map((u) => u.sheetRow)).toEqual([2]);
+    expect(complete.find((u) => u.sheetRow === 3)).toBeUndefined();
   });
 
   it('Home/Prep=sent from shipments covers FIFO without sales', () => {
