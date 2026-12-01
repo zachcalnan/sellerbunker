@@ -18693,11 +18693,11 @@ try {
     };
   }
 
-  /**
-   * Rows for Amazon's Manage Your Sourcing Cost bulk file.
-   * One row per FNSKU. Cost is the latest unit cost ex VAT, not delivery, prep, or the selling price.
-   */
-  async buildAmazonSourcingCostCsv(orgId: string): Promise<string> {
+  private async sourcingCostByAsinAndFnsku(orgId: string): Promise<{
+    byFnsku: Map<string, string>;
+    byAsin: Map<string, string>;
+    asinForFnsku: Map<string, string>;
+  }> {
     const userIds = await this.getOrgAmazonAggregateUserIds(orgId);
     const toNum = (value: unknown): number => {
       if (value == null) return 0;
@@ -18719,11 +18719,6 @@ try {
       }
       return 0;
     };
-    const csvCell = (value: string) => {
-      if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
-      return value;
-    };
-
     const purchases = await this.prisma.purchase.findMany({
       where: { userId: { in: userIds } },
       orderBy: [{ purchaseDate: 'desc' }, { createdAt: 'desc' }],
@@ -18759,15 +18754,17 @@ try {
             select: { sellerSku: true, fnsku: true, asin: true },
           });
     const fnskusBySku = new Map<string, Set<string>>();
-    const asinByFnsku = new Map<string, string>();
+    const asinBySkuFnsku = new Map<string, string>();
     for (const line of itemLines) {
       const set = fnskusBySku.get(line.sellerSku) ?? new Set<string>();
       set.add(line.fnsku);
       fnskusBySku.set(line.sellerSku, set);
-      if (line.asin) asinByFnsku.set(`${line.sellerSku}\0${line.fnsku}`, line.asin);
+      if (line.asin) asinBySkuFnsku.set(`${line.sellerSku}\0${line.fnsku}`, line.asin.trim().toUpperCase());
     }
 
-    const lines = ['ASIN,FNSKU,Seller Cost - New'];
+    const byFnsku = new Map<string, string>();
+    const byAsin = new Map<string, string>();
+    const asinForFnsku = new Map<string, string>();
     for (const row of latestByProduct.values()) {
       const ex = toNum(row.unitCostExVat);
       const inc = toNum(row.unitCostIncVat);
@@ -18777,22 +18774,89 @@ try {
       const cost = fromEntry > 0 ? fromEntry : toNum(row.product.costOfGoods);
       if (!(cost > 0)) continue;
       const costText = (Math.round(cost * 100) / 100).toFixed(2);
-      const fnskus = [...(fnskusBySku.get(row.product.sku) ?? [])].sort();
-      if (fnskus.length === 0) {
-        const asin = row.product.asin?.trim() ?? '';
-        if (!asin) continue;
-        lines.push(`${csvCell(asin)},,${costText}`);
-        continue;
-      }
-      for (const fnsku of fnskus) {
-        const asin =
-          row.product.asin?.trim() ||
-          asinByFnsku.get(`${row.product.sku}\0${fnsku}`) ||
-          '';
-        lines.push(`${csvCell(asin)},${csvCell(fnsku)},${costText}`);
+      const asin = row.product.asin?.trim().toUpperCase() ?? '';
+      if (asin) byAsin.set(asin, costText);
+      for (const rawFnsku of fnskusBySku.get(row.product.sku) ?? []) {
+        const fnsku = rawFnsku.trim().toUpperCase();
+        byFnsku.set(fnsku, costText);
+        const lineAsin = asinForFnsku.get(fnsku) || asinBySkuFnsku.get(`${row.product.sku}\0${rawFnsku}`) || asin;
+        if (lineAsin) asinForFnsku.set(fnsku, lineAsin);
       }
     }
-    return `${lines.join('\n')}\n`;
+    return { byFnsku, byAsin, asinForFnsku };
+  }
+
+  /**
+   * Tab-separated file in Amazon's sourcing-cost column order.
+   * The cost is the latest unit cost ex VAT. Delivery, prep, and selling price are omitted.
+   */
+  async buildAmazonSourcingCostFile(orgId: string): Promise<string> {
+    const { byFnsku, byAsin, asinForFnsku } = await this.sourcingCostByAsinAndFnsku(orgId);
+    const header = [
+      'ASIN',
+      'FNSKU',
+      'Amazon estimated cost',
+      'Latest approved cost',
+      'Source of latest approved cost',
+      'Currency',
+      'Date of latest approved cost',
+      'Seller New Cost',
+    ].join('\t');
+    const lines = [header];
+    const usedAsins = new Set<string>();
+    for (const [fnsku, cost] of byFnsku) {
+      const asin = asinForFnsku.get(fnsku) ?? '';
+      if (asin) usedAsins.add(asin);
+      lines.push([asin, fnsku, '', '', '', 'GBP', '', cost].join('\t'));
+    }
+    for (const [asin, cost] of byAsin) {
+      if (usedAsins.has(asin)) continue;
+      lines.push([asin, '', '', '', '', 'GBP', '', cost].join('\t'));
+    }
+    return `${lines.join('\r\n')}\r\n`;
+  }
+
+  /**
+   * Fill Seller New Cost on a file downloaded from Seller Central. Other columns stay as Amazon sent them.
+   */
+  async fillAmazonSourcingTemplate(orgId: string, raw: string): Promise<{ text: string; filled: number }> {
+    const text = raw.replace(/^\uFEFF/, '');
+    const newline = text.includes('\r\n') ? '\r\n' : '\n';
+    const rows = text.split(/\r?\n/);
+    const headerIndex = rows.findIndex((row) => row.trim().length > 0);
+    if (headerIndex < 0) {
+      throw new Error('The file is empty.');
+    }
+    const headerLine = rows[headerIndex];
+    const delimiter = headerLine.includes('\t') ? '\t' : ',';
+    const split = (line: string) =>
+      delimiter === '\t' ? line.split('\t') : line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    const headers = split(headerLine).map((cell) => cell.replace(/^"|"$/g, '').trim());
+    const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const sellerIdx = headers.findIndex((cell) => {
+      const key = norm(cell);
+      return key === 'sellernewcost' || key === 'sellercostnew';
+    });
+    if (sellerIdx < 0) {
+      throw new Error('Could not find a Seller New Cost column. Download the file from Seller Central first.');
+    }
+    const fnskuIdx = headers.findIndex((cell) => norm(cell) === 'fnsku');
+    const asinIdx = headers.findIndex((cell) => norm(cell) === 'asin');
+    const { byFnsku, byAsin } = await this.sourcingCostByAsinAndFnsku(orgId);
+    let filled = 0;
+    const next = rows.map((line, index) => {
+      if (index <= headerIndex || line.trim().length === 0) return line;
+      const cells = split(line);
+      while (cells.length < headers.length) cells.push('');
+      const fnsku = fnskuIdx >= 0 ? cells[fnskuIdx].replace(/^"|"$/g, '').trim().toUpperCase() : '';
+      const asin = asinIdx >= 0 ? cells[asinIdx].replace(/^"|"$/g, '').trim().toUpperCase() : '';
+      const cost = (fnsku && byFnsku.get(fnsku)) || (asin && byAsin.get(asin)) || '';
+      if (!cost) return line;
+      cells[sellerIdx] = cost;
+      filled += 1;
+      return delimiter === '\t' ? cells.join('\t') : cells.map((cell) => cell).join(',');
+    });
+    return { text: next.join(newline), filled };
   }
 
   /**

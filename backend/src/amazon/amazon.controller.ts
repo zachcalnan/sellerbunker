@@ -1554,22 +1554,43 @@ ping() {
   }
 
   /**
-   * CSV for Amazon Manage Your Sourcing Cost: ASIN, FNSKU, Seller Cost - New.
-   * Unit cost ex VAT only (no delivery, prep, or selling price).
+   * Tab-separated sourcing-cost file. Amazon's uploader rejects CSV.
    */
   @UseGuards(ClerkAuthGuard)
-  @Get('cost-of-goods/amazon-sourcing-cost.csv')
+  @Get('cost-of-goods/amazon-sourcing-cost.txt')
   async downloadAmazonSourcingCost(
     @Req() req: { user: { orgId: string } },
     @Res() res: Response,
   ) {
-    const csv = await this.amazonService.buildAmazonSourcingCostCsv(req.user.orgId);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    const text = await this.amazonService.buildAmazonSourcingCostFile(req.user.orgId);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="amazon-sourcing-cost.csv"',
+      'attachment; filename="sourcing-cost.txt"',
     );
-    res.send(csv);
+    res.send(text);
+  }
+
+  /**
+   * Fill Seller New Cost on the tab file downloaded from Seller Central.
+   */
+  @UseGuards(ClerkAuthGuard)
+  @Post('cost-of-goods/amazon-sourcing-cost/fill')
+  async fillAmazonSourcingCost(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { text?: string },
+    @Res() res: Response,
+  ) {
+    const raw = typeof body?.text === 'string' ? body.text : '';
+    if (!raw.trim()) {
+      throw new BadRequestException('Upload the sourcing-cost file from Seller Central.');
+    }
+    try {
+      const filled = await this.amazonService.fillAmazonSourcingTemplate(req.user.orgId, raw);
+      res.json(filled);
+    } catch (err) {
+      throw new BadRequestException(err instanceof Error ? err.message : 'Could not fill the file.');
+    }
   }
 
   /**

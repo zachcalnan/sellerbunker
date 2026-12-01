@@ -239,12 +239,55 @@ function CostOfGoodsInner() {
     });
   };
 
+  const fillAmazonSourcingFile = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const token = await getToken({ template: "backend" });
+      const text = await file.text();
+      const res = await fetch(
+        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost/fill`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            ...getDevImpersonationHeaders(devImpersonate),
+            ...(selectedMarketplaceId
+              ? { "x-marketplace-id": selectedMarketplaceId }
+              : {}),
+          },
+          body: JSON.stringify({ text }),
+        },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { message?: string };
+        throw new Error(body.message ?? "Could not fill that file.");
+      }
+      const payload = (await res.json()) as { text?: string; filled?: number };
+      const filled = payload.filled ?? 0;
+      const blob = new Blob([payload.text ?? ""], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "sourcing-cost.txt";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setNotice(
+        filled > 0
+          ? `Filled ${filled} cost${filled === 1 ? "" : "s"}. Upload sourcing-cost.txt on the Seller Central page.`
+          : "No matching ASIN or FNSKU in that file had a saved unit cost.",
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not fill that file.");
+    }
+  };
+
   const downloadAmazonSourcingCost = async () => {
     setError(null);
     try {
       const token = await getToken({ template: "backend" });
       const url = new URL(
-        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost.csv`,
+        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost.txt`,
       );
       if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
       const res = await fetch(url.toString(), {
@@ -260,7 +303,7 @@ function CostOfGoodsInner() {
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "amazon-sourcing-cost.csv";
+      a.download = "sourcing-cost.txt";
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (e) {
@@ -1305,9 +1348,7 @@ function CostOfGoodsInner() {
               Cost of Goods
             </h1>
             <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-              Log inbound cost entries per SKU (unit, delivery, prep, VAT).
-              Profit uses the latest entry per SKU. Supplier buys with sheet
-              sync live on Replenish.
+              Latest unit cost per SKU. Profit uses this cost.
             </p>
           </div>
           <div className="flex shrink-0 flex-col items-stretch sm:items-end sm:ml-auto">
@@ -1520,22 +1561,33 @@ function CostOfGoodsInner() {
               onClick={() => void downloadAmazonSourcingCost()}
               className="cursor-pointer rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
             >
-              Amazon sourcing cost
+              Download .txt
             </button>
+            <label className="cursor-pointer rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5">
+              Fill Amazon’s file
+              <input
+                type="file"
+                accept=".txt,.tsv,.csv,text/plain"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void fillAmazonSourcingFile(file);
+                }}
+              />
+            </label>
             <a
               href={`microsoft-edge:https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
             >
-              Open sourcing cost in Seller Central
+              Open in Edge
             </a>
           </div>
         </div>
         <p className="mt-2 max-w-3xl text-xs text-[var(--muted-foreground)]">
-          The Amazon file has three columns: ASIN, FNSKU, and Seller Cost - New.
-          That cost is the latest unit cost excluding VAT. Delivery, prep, and your selling price are left out.
-          In Seller Central, open Manage Your Sourcing Cost, choose Bulk update, download Amazon’s template, paste this Seller Cost - New column onto the matching FNSKU, and upload Amazon’s file.
+          Amazon rejected the CSV. On their page, download the sourcing-cost file, then use Fill Amazon’s file. We write the unit cost ex VAT into Seller New Cost and leave Amazon’s other columns alone. Upload the downloaded .txt there.
         </p>
         <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
@@ -2398,9 +2450,7 @@ function CostOfGoodsInner() {
                                     entry.currency,
                                   )}
                                 </span>
-                                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-                                  unit inc VAT
-                                </span>
+                                <span className="text-xs text-[var(--muted-foreground)]">unit</span>
                               </div>
                               <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
                                 {new Date(entry.purchaseDate).toLocaleDateString(
@@ -2443,10 +2493,7 @@ function CostOfGoodsInner() {
                                   "GBP",
                                 )}
                               </div>
-                              <p className="text-xs text-[var(--muted-foreground)]">
-                                No ledger row yet — add one for delivery, prep,
-                                and history.
-                              </p>
+                              <p className="text-xs text-[var(--muted-foreground)]">No purchase row yet.</p>
                               <button
                                 type="button"
                                 className="mt-1 w-full cursor-pointer rounded-lg bg-sb-accent px-3 py-2 text-xs font-medium text-black sm:w-auto sm:py-1.5"
