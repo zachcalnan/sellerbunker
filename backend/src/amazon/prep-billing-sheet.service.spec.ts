@@ -2,6 +2,7 @@ import {
   lastThreePrepBillingMonths,
   parsePrepBillingMoney,
   parsePrepBillingQty,
+  prepBillingIncVat,
 } from './prep-billing-sheet.service';
 
 describe('prep billing sheet parse', () => {
@@ -9,6 +10,7 @@ describe('prep billing sheet parse', () => {
     expect(parsePrepBillingMoney('£186.13')).toBe(186.13);
     expect(parsePrepBillingMoney('-')).toBeNull();
     expect(parsePrepBillingQty('96')).toBe(96);
+    expect(prepBillingIncVat(186.13)).toBe(223.36);
   });
 
   it('returns the current month and the two before it', () => {
