@@ -84,7 +84,7 @@ export class PrepBillingSheetService {
     private readonly prisma: PrismaService,
   ) {}
 
-  async getLastThreeMonths(orgId: string): Promise<PrepBillingResponse> {
+  async getLastThreeMonths(orgId: string, email?: string | null): Promise<PrepBillingResponse> {
     const empty: PrepBillingResponse = {
       enabled: false,
       currency: 'GBP',
@@ -93,8 +93,15 @@ export class PrepBillingSheetService {
       updatedAt: null,
       months: [],
     };
-    if (!(await this.isZachOrg(orgId))) return empty;
-    if (!this.sheets.isAuthConfigured()) return empty;
+    const allowed = await this.isAllowed(orgId, email);
+    if (!allowed) {
+      this.logger.warn(`prep billing hidden org=${orgId} email=${email ?? ''}`);
+      return empty;
+    }
+    if (!this.sheets.isAuthConfigured()) {
+      this.logger.warn('prep billing hidden: Google Sheets credentials missing');
+      return empty;
+    }
 
     try {
       const cached = await this.redis.get(CACHE_KEY);
@@ -122,6 +129,11 @@ export class PrepBillingSheetService {
       this.logger.warn(`prep billing cache write failed: ${msg}`);
     }
     return body;
+  }
+
+  private async isAllowed(orgId: string, email?: string | null): Promise<boolean> {
+    if (/zach|zefa/i.test(String(email ?? ''))) return true;
+    return this.isZachOrg(orgId);
   }
 
   private async isZachOrg(orgId: string): Promise<boolean> {

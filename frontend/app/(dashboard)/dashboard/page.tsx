@@ -1354,6 +1354,7 @@ function PrepBillingMonths({
   const searchParams = useSearchParams();
   const devImpersonate = searchParams.get("impersonate");
   const [months, setMonths] = useState<PrepBillingMonth[] | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "hidden" | "error">("loading");
 
   useEffect(() => {
     if (!isSignedIn) return;
@@ -1369,12 +1370,20 @@ function PrepBillingMonths({
             ...getDevImpersonationHeaders(devImpersonate),
           },
         });
-        if (!res.ok) return;
+        if (cancelled) return;
+        if (!res.ok) {
+          setStatus("error");
+          return;
+        }
         const json = (await res.json()) as { enabled?: boolean; months?: PrepBillingMonth[] };
-        if (cancelled || !json.enabled || !json.months?.length) return;
+        if (!json.enabled || !json.months?.length) {
+          setStatus("hidden");
+          return;
+        }
         setMonths(json.months);
+        setStatus("ready");
       } catch {
-        /* leave hidden */
+        if (!cancelled) setStatus("error");
       }
     };
     void load();
@@ -1383,7 +1392,7 @@ function PrepBillingMonths({
     };
   }, [isSignedIn, getToken, baseUrl, devImpersonate]);
 
-  if (!months) return null;
+  if (status === "hidden") return null;
 
   return (
     <div className="flex w-full flex-col rounded-xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-[var(--surface)] to-emerald-500/5 p-3 ring-1 ring-amber-500/15 sm:p-4">
@@ -1394,7 +1403,11 @@ function PrepBillingMonths({
         <p className="text-[10px] text-[var(--muted-foreground)]">Last 3 months · inc VAT</p>
       </div>
       <div className="grid grid-cols-3 gap-2">
-        {months.map((m) => (
+        {status !== "ready" || !months ? (
+          <p className="col-span-3 text-xs text-amber-800 dark:text-amber-200">
+            {status === "error" ? "Prep cost could not load. Refresh the page." : "Loading prep cost…"}
+          </p>
+        ) : months.map((m) => (
           <div
             key={`${m.year}-${m.month}`}
             className="flex min-h-[5.5rem] flex-col justify-between rounded-lg border border-amber-400/30 bg-amber-500/10 p-2.5"
@@ -1412,7 +1425,8 @@ function PrepBillingMonths({
               </p>
             </div>
           </div>
-        ))}
+        ))
+        }
       </div>
     </div>
   );

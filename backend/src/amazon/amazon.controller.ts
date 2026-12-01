@@ -293,8 +293,8 @@ ping() {
    */
   @UseGuards(ClerkAuthGuard)
   @Get('dashboard/prep-billing')
-  getPrepBilling(@Req() req: { user: { orgId: string } }) {
-    return this.prepBillingSheet.getLastThreeMonths(req.user.orgId);
+  getPrepBilling(@Req() req: { user: { orgId: string; email?: string } }) {
+    return this.prepBillingSheet.getLastThreeMonths(req.user.orgId, req.user.email);
   }
 
   @UseGuards(ClerkAuthGuard)
