@@ -132,7 +132,14 @@ export class PrepBillingSheetService {
   }
 
   private async isAllowed(orgId: string, email?: string | null): Promise<boolean> {
-    if (/zach|zefa/i.test(String(email ?? ''))) return true;
+    const mail = String(email ?? '').trim().toLowerCase();
+    if (
+      mail === 'rugby.4.lif3@hotmail.com' ||
+      mail.endsWith('@zefaproductservices.com') ||
+      mail === 'zachcalnan@hotmail.co.uk'
+    ) {
+      return true;
+    }
     return this.isZachOrg(orgId);
   }
 
