@@ -149,6 +149,69 @@ function resolveRowLifecycle(row: ShipmentRow): { code: string; label: string } 
   return { code: resolved, label };
 }
 
+/** Amazon only accepts an inbound discrepancy claim once the shipment is closed. */
+function claimableMissingUnits(row: ShipmentRow): number {
+  const { code } = resolveRowLifecycle(row);
+  if (code !== "CLOSED") return 0;
+  return Math.max(0, row.unitsMissing || 0);
+}
+
+function sellerCentralHost(marketplaceId: string | null): string {
+  switch (marketplaceId) {
+    case "A1PA6795UKMFR9":
+      return "sellercentral.amazon.de";
+    case "A13V1IB3VIYZZH":
+      return "sellercentral.amazon.fr";
+    case "APJ6JRA9NG5V4":
+      return "sellercentral.amazon.it";
+    case "A1RKKUPIHCS9HS":
+      return "sellercentral.amazon.es";
+    case "A1805IZSGTT6HS":
+      return "sellercentral.amazon.nl";
+    case "A2NODRKZP88ZB9":
+      return "sellercentral.amazon.se";
+    case "A1C3SOZRARQ6R3":
+      return "sellercentral.amazon.pl";
+    case "ATVPDKIKX0DER":
+      return "sellercentral.amazon.com";
+    case "A2EUQ1WTGCTBG2":
+      return "sellercentral.amazon.ca";
+    default:
+      return "sellercentral.amazon.co.uk";
+  }
+}
+
+function reimbursementClaimUrl(row: ShipmentRow, marketplaceId: string | null): string {
+  const host = sellerCentralHost(marketplaceId);
+  return `https://${host}/fba/inbound-shipment/summary/${encodeURIComponent(row.shipmentId)}`;
+}
+
+function reimbursementClaimNote(row: ShipmentRow): string {
+  const missing = claimableMissingUnits(row);
+  const lines = (row.items ?? []).filter((item) => item.quantityMissing > 0);
+  const skuLines =
+    lines.length > 0
+      ? lines
+          .map((item) => {
+            const id = item.sellerSku ?? item.asin ?? item.fnsku ?? "SKU";
+            return `- ${item.quantityMissing}× ${id}${item.asin && item.sellerSku ? ` (${item.asin})` : ""}`;
+          })
+          .join("\n")
+      : null;
+  const lost = (row.unitsReceived || 0) === 0;
+  return [
+    `Shipment ${row.shipmentId}${row.shipmentName ? ` — ${row.shipmentName}` : ""}`,
+    row.destinationFulfillmentCenterId ? `FC ${row.destinationFulfillmentCenterId}` : null,
+    `Sent ${row.unitsSent}, received ${row.unitsReceived}, missing ${missing}.`,
+    lost ? "Status: closed. Units never checked in (lost in transit)." : "Status: closed with a receiving shortfall.",
+    skuLines,
+    "",
+    `Please reimburse me for ${missing} unit${missing === 1 ? "" : "s"} that were not received from shipment ${row.shipmentId}.`,
+  ]
+    .filter((line): line is string => line != null)
+    .join("\n");
+}
+
 function rowIsDelayed(row: ShipmentRow, code: string): boolean {
   if (typeof row.isDelayed === "boolean") return row.isDelayed;
   if (code !== "SHIPPED" && code !== "IN_TRANSIT") return false;
@@ -414,6 +477,44 @@ function ShipmentItemThumbnails({
   );
 }
 
+function ClaimEmblem({
+  row,
+  marketplaceId,
+  onCopied,
+}: {
+  row: ShipmentRow;
+  marketplaceId: string | null;
+  onCopied: (message: string) => void;
+}) {
+  const missing = claimableMissingUnits(row);
+  if (missing <= 0) return null;
+  const lost = (row.unitsReceived || 0) === 0;
+  return (
+    <button
+      type="button"
+      title={
+        lost
+          ? `${missing} units never arrived. Copies a claim note and opens Seller Central.`
+          : `${missing} units short at check-in. Copies a claim note and opens Seller Central.`
+      }
+      aria-label={`Claim reimbursement for ${missing} units on ${row.shipmentId}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        const note = reimbursementClaimNote(row);
+        void navigator.clipboard?.writeText(note).then(
+          () => onCopied(`Copied the claim note for ${row.shipmentId}. Paste it into the Seller Central case.`),
+          () => onCopied(`Could not copy the note for ${row.shipmentId}. Seller Central is open in a new tab.`),
+        );
+        window.open(reimbursementClaimUrl(row, marketplaceId), "_blank", "noopener,noreferrer");
+      }}
+      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden />
+      Claim
+    </button>
+  );
+}
+
 function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
   const items = row.items ?? [];
   if (items.length === 0) {
@@ -666,10 +767,18 @@ export default function ShipmentsPage() {
     );
   }, [rows, query]);
 
-  const totalMissingUnits = useMemo(
-    () => rows.reduce((sum, r) => sum + (r.unitsMissing ?? 0), 0),
-    [rows]
-  );
+  const claimable = useMemo(() => {
+    let units = 0;
+    let shipments = 0;
+    for (const row of rows) {
+      const missing = claimableMissingUnits(row);
+      if (missing > 0) {
+        units += missing;
+        shipments += 1;
+      }
+    }
+    return { units, shipments };
+  }, [rows]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -720,9 +829,17 @@ export default function ShipmentsPage() {
             </div>
           </div>
 
-          <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--foreground)]">
-            <span className="font-semibold tabular-nums">{totalMissingUnits}</span> unit{totalMissingUnits !== 1 ? "s" : ""} missing by Amazon
-          </div>
+          {claimable.units > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
+              You have{" "}
+              <span className="font-semibold tabular-nums">{claimable.units}</span> unit
+              {claimable.units !== 1 ? "s" : ""} missing or lost to claim for reimbursement
+              <span className="text-amber-800/80 dark:text-amber-200/80">
+                {" "}
+                across {claimable.shipments} closed shipment{claimable.shipments !== 1 ? "s" : ""}. Open the Claim badge to copy a note and go to Seller Central.
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2 text-sm text-red-600 dark:text-red-400">
@@ -749,7 +866,7 @@ export default function ShipmentsPage() {
                     return (
                       <div
                         key={`${r.id}-m`}
-                        className={r.unitsMissing > 0 ? "bg-red-500/5" : undefined}
+                        className={claimableMissingUnits(r) > 0 ? "bg-amber-500/10" : undefined}
                       >
                         <button
                           type="button"
@@ -771,8 +888,15 @@ export default function ShipmentsPage() {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="truncate font-mono text-sm font-medium text-[var(--foreground)]">
-                                  {r.shipmentId}
+                                <div className="flex items-center gap-2">
+                                  <div className="truncate font-mono text-sm font-medium text-[var(--foreground)]">
+                                    {r.shipmentId}
+                                  </div>
+                                  <ClaimEmblem
+                                    row={r}
+                                    marketplaceId={selectedMarketplaceId}
+                                    onCopied={setNotice}
+                                  />
                                 </div>
                                 <div className="mt-1.5">
                                   <ShipmentStatus row={r} />
@@ -903,7 +1027,11 @@ export default function ShipmentsPage() {
                               }}
                               aria-expanded={expanded}
                               className={`cursor-pointer border-b border-[var(--surface-border)] transition-colors hover:bg-[var(--surface-hover)] focus:outline-none focus:ring-2 focus:ring-inset focus:ring-sb-accent ${
-                                expanded ? "bg-[var(--surface-hover)]/50" : ""
+                                claimableMissingUnits(r) > 0
+                                  ? "bg-amber-500/10"
+                                  : expanded
+                                    ? "bg-[var(--surface-hover)]/50"
+                                    : ""
                               }`}
                             >
                               <td className="px-2 py-2.5 text-[var(--muted-foreground)]">
@@ -921,8 +1049,15 @@ export default function ShipmentsPage() {
                                 <ShipmentItemThumbnails items={r.items ?? []} />
                               </td>
                               <td className="px-2 py-2.5">
-                                <div className="truncate font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
-                                  {r.shipmentId}
+                                <div className="flex items-center gap-1.5">
+                                  <div className="truncate font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
+                                    {r.shipmentId}
+                                  </div>
+                                  <ClaimEmblem
+                                    row={r}
+                                    marketplaceId={selectedMarketplaceId}
+                                    onCopied={setNotice}
+                                  />
                                 </div>
                                 <div className="truncate text-[11px] text-[var(--muted-foreground)]">
                                   {r.destinationFulfillmentCenterId ?? "—"}
