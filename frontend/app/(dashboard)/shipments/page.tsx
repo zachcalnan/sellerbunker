@@ -649,6 +649,7 @@ export default function ShipmentsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [claimsOnly, setClaimsOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -755,17 +756,19 @@ export default function ShipmentsPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(
-      (r) =>
+    return rows.filter((r) => {
+      if (claimsOnly && claimableMissingUnits(r) <= 0) return false;
+      if (!q) return true;
+      return (
         (r.shipmentId ?? "").toLowerCase().includes(q) ||
         (r.shipmentName ?? "").toLowerCase().includes(q) ||
         (r.shipmentStatus ?? "").toLowerCase().includes(q) ||
         (r.statusLabel ?? "").toLowerCase().includes(q) ||
         (r.lifecycleStatus ?? "").toLowerCase().includes(q) ||
         (r.destinationFulfillmentCenterId ?? "").toLowerCase().includes(q)
-    );
-  }, [rows, query]);
+      );
+    });
+  }, [rows, query, claimsOnly]);
 
   const claimable = useMemo(() => {
     let units = 0;
@@ -830,15 +833,25 @@ export default function ShipmentsPage() {
           </div>
 
           {claimable.units > 0 && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
+            <button
+              type="button"
+              onClick={() => {
+                setClaimsOnly((on) => !on);
+                setPage(1);
+              }}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-900 hover:bg-amber-500/20 dark:text-amber-100"
+            >
               You have{" "}
               <span className="font-semibold tabular-nums">{claimable.units}</span> unit
               {claimable.units !== 1 ? "s" : ""} missing or lost to claim for reimbursement
               <span className="text-amber-800/80 dark:text-amber-200/80">
                 {" "}
-                across {claimable.shipments} closed shipment{claimable.shipments !== 1 ? "s" : ""}. Open the Claim badge to copy a note and go to Seller Central.
+                across {claimable.shipments} closed shipment{claimable.shipments !== 1 ? "s" : ""}.{" "}
               </span>
-            </div>
+              <span className="font-medium underline">
+                {claimsOnly ? "Show all shipments" : "Show these shipments"}
+              </span>
+            </button>
           )}
 
           {error && (
