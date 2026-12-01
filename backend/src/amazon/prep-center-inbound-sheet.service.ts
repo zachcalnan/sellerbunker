@@ -43,10 +43,18 @@ export class PrepCenterInboundSheetService {
     );
   }
 
-  private tabTitle(): string {
+  getTabTitle(): string {
     return (
       this.config.get<string>('GOOGLE_SHEETS_PREP_INBOUND_TAB')?.trim() ||
       'Inbound'
+    );
+  }
+
+  /** Full Inbound grid (header is below branding rows). Read-only. */
+  async readInboundGrid(): Promise<string[][]> {
+    return this.sheets.getValues(
+      `'${this.getTabTitle()}'!A1:AZ`,
+      this.getSpreadsheetId(),
     );
   }
 
@@ -70,7 +78,7 @@ export class PrepCenterInboundSheetService {
     howToShare: string[];
   }> {
     const spreadsheetId = this.getSpreadsheetId();
-    const tabTitle = this.tabTitle();
+    const tabTitle = this.getTabTitle();
     const shareWithEmail = this.sheets.getClientEmail();
     const howToShare = [
       'Open the Blue30 spreadsheet in Google Sheets.',
@@ -171,7 +179,7 @@ export class PrepCenterInboundSheetService {
       shipDestination?: string | null;
     },
   ): Promise<AppendPrepInboundResult> {
-    const tabTitle = this.tabTitle();
+    const tabTitle = this.getTabTitle();
     const spreadsheetId = this.getSpreadsheetId();
     const shareWithEmail = this.sheets.getClientEmail();
     const dest = normalizeShipDestinationLabel(input.shipDestination);

@@ -4,7 +4,8 @@ import { RedisService } from '../redis/redis.service';
 import { GoogleSheetsClient } from './google-sheets.client';
 
 const SPREADSHEET_ID = '1LOELZ22INpHa0_4eLLEbNxtseBovRJ-YVP_osTFsVfU';
-const CACHE_KEY = 'prep-billing:last-3-months:v5';
+/** v6: monthly total is FZ3 (FX3/FX5 stay £0 on the Zefa tabs). Bump drops a stale £0 cache. */
+const CACHE_KEY = 'prep-billing:last-3-months:v6';
 const UK_VAT_RATE = 0.2;
 const CACHE_TTL_SEC = 12 * 60 * 60;
 

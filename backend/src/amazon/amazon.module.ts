@@ -20,6 +20,7 @@ import { PurchaseScreenshotExtractService } from './purchase-screenshot-extract.
 import { ProductFinderService } from './product-finder.service';
 import { PrepBillingSheetService } from './prep-billing-sheet.service';
 import { PrepCenterInboundSheetService } from './prep-center-inbound-sheet.service';
+import { PrepCenterUnshippedService } from './prep-center-unshipped.service';
 import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { PushModule } from '../push/push.module';
 import { KeepaClient } from './keepa.client';
@@ -55,6 +56,7 @@ import { DealCheckService } from './deal-check.service';
     ProductFinderService,
     PrepBillingSheetService,
     PrepCenterInboundSheetService,
+    PrepCenterUnshippedService,
     StockCostSheetReadService,
     KeepaClient,
     DealCheckService,

@@ -22,6 +22,7 @@ import type { CheckoutAddressProfile } from './purchase-sheet-checkout-address.u
 import { buildPrepInboundLinesFromIngest } from './prep-center-inbound-sheet.util';
 import { PrepBillingSheetService } from './prep-billing-sheet.service';
 import { PrepCenterInboundSheetService } from './prep-center-inbound-sheet.service';
+import { PrepCenterUnshippedService } from './prep-center-unshipped.service';
 import { ProductFinderService } from './product-finder.service';
 import { PurchaseScreenshotExtractService } from './purchase-screenshot-extract.service';
 import { PurchaseSheetCheckoutAddressService } from './purchase-sheet-checkout-address.service';
@@ -60,6 +61,7 @@ export class AmazonController {
     private readonly productFinder: ProductFinderService,
     private readonly prepBillingSheet: PrepBillingSheetService,
     private readonly prepCenterInboundSheet: PrepCenterInboundSheetService,
+    private readonly prepCenterUnshipped: PrepCenterUnshippedService,
     private readonly dealCheck: DealCheckService,
     private readonly keepa: KeepaClient,
   ) {}
@@ -295,6 +297,49 @@ ping() {
   @Get('dashboard/prep-billing')
   getPrepBilling(@Req() req: { user: { orgId: string; email?: string } }) {
     return this.prepBillingSheet.getLastThreeMonths(req.user.orgId, req.user.email);
+  }
+
+  /**
+   * Checked-in prep stock that is not on an FBA shipment yet.
+   * GET /api/amazon/prep-center/unshipped?minDaysAtPrep=0&includeNotCheckedIn=false
+   */
+  @UseGuards(ClerkAuthGuard)
+  @Get('prep-center/unshipped')
+  getPrepCenterUnshipped(
+    @Req() req: { user: { orgId: string } },
+    @Query('minDaysAtPrep') minDaysAtPrep?: string,
+    @Query('includeNotCheckedIn') includeNotCheckedIn?: string,
+  ) {
+    return this.prepCenterUnshipped.getUnshipped(req.user.orgId, {
+      minDaysAtPrep: this.parseMinDays(minDaysAtPrep),
+      includeNotCheckedIn: includeNotCheckedIn === '1' || includeNotCheckedIn === 'true',
+    });
+  }
+
+  /**
+   * Same payload as prep-center/unshipped for scripts.
+   * `x-api-key: ${SELLERBUNKER_API_KEY}`. Org from SELLERBUNKER_API_ORG_ID.
+   * No writes, no SP-API calls.
+   */
+  @UseGuards(ApiKeyGuard)
+  @Get('prep-inbound-unshipped-api-key')
+  getPrepInboundUnshippedApiKey(
+    @Query('minDaysAtPrep') minDaysAtPrep?: string,
+    @Query('includeNotCheckedIn') includeNotCheckedIn?: string,
+  ) {
+    const orgId = (process.env.SELLERBUNKER_API_ORG_ID ?? '').trim();
+    if (!orgId) {
+      throw new BadRequestException('SELLERBUNKER_API_ORG_ID is required');
+    }
+    return this.prepCenterUnshipped.getUnshipped(orgId, {
+      minDaysAtPrep: this.parseMinDays(minDaysAtPrep),
+      includeNotCheckedIn: includeNotCheckedIn === '1' || includeNotCheckedIn === 'true',
+    });
+  }
+
+  private parseMinDays(raw?: string): number {
+    const n = Number(raw ?? 0);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
   }
 
   @UseGuards(ClerkAuthGuard)

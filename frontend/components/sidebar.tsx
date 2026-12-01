@@ -108,6 +108,26 @@ function ShipmentsIcon({ className }: { className?: string }) {
   );
 }
 
+function PrepCenterIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden
+    >
+      <path d="M21 8 12 3 3 8v8l9 5 9-5V8Z" />
+      <path d="M3.3 7.5 12 12l8.7-4.5" />
+      <path d="M12 22V12" />
+    </svg>
+  );
+}
+
 function ReplenishIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -164,6 +184,7 @@ const NAV_ITEMS: {
   { label: "Inventory", href: "/inventory", icon: InventoryIcon },
   { label: "Orders", href: "/orders", icon: OrdersIcon },
   { label: "FBA Shipments", href: "/shipments", icon: ShipmentsIcon },
+  { label: "Prep Center", href: "/prep-center", icon: PrepCenterIcon },
   { label: "Replenish", href: "/replenish", icon: ReplenishIcon },
   { label: "Repricer", href: "/repricer", icon: RepricerIcon, tooltip: "Password protected (testing)" },
 ];
