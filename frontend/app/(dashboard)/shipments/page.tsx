@@ -183,7 +183,7 @@ function sellerCentralHost(marketplaceId: string | null): string {
 
 function reimbursementClaimUrl(row: ShipmentRow, marketplaceId: string | null): string {
   const host = sellerCentralHost(marketplaceId);
-  return `https://${host}/fba/inbound-shipment/summary/${encodeURIComponent(row.shipmentId)}`;
+  return `microsoft-edge:https://${host}/fba/inbound-shipment/summary/${encodeURIComponent(row.shipmentId)}`;
 }
 
 function reimbursementClaimNote(row: ShipmentRow): string {

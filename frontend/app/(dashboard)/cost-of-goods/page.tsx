@@ -1523,7 +1523,7 @@ function CostOfGoodsInner() {
               Amazon sourcing cost
             </button>
             <a
-              href={`https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
+              href={`microsoft-edge:https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
