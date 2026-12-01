@@ -106,6 +106,46 @@ describe('prep-center-unshipped', () => {
     });
     expect(nzxt?.qtyUnshipped).toBe(1);
     expect(nzxt?.daysAtPrep).toBe(6);
+    const eyeLot = result.lots.find((r) => r.asin === 'B0BX4PX242');
+    expect(eyeLot).toMatchObject({ stage: 'at_prep', qtyReceived: 4, qtyExpected: 4, qtyOnShipments: 0 });
+  });
+
+  it('marks inbound-only rows as not arrived and fully shipped rows as closed', () => {
+    const values = [
+      HEADER,
+      ['1/12/2026', 'WAIT', '', 'S', 'Eye', 'B0BX4PX242', 'JR-W8OR-9WCZ', '4', '', '', '', '', '', '', '', '', '', '', ''],
+      ['1/11/2026', 'DONE', '', 'S', 'Widget', 'B000000001', 'SKU1', '3', '', '', '', '', '3', '10/11/2026', 'B1', 'ST', '3', '', ''],
+    ];
+    const rows = parsePrepInboundSheetRows(values);
+    const result = allocatePrepUnshipped({
+      rows,
+      today,
+      shipments: [
+        {
+          shipmentId: 'FBA1',
+          status: 'CLOSED',
+          createdAt: new Date('2026-11-20T12:00:00Z'),
+          unitsReceived: 3,
+          asin: 'B000000001',
+          sku: 'SKU1',
+          quantityShipped: 3,
+          quantityReceived: 3,
+        },
+      ],
+    });
+    expect(result.lots.find((r) => r.orderReference === 'WAIT')).toMatchObject({
+      stage: 'not_arrived',
+      qtyReceived: 0,
+      qtyExpected: 4,
+      qtyOnShipments: 0,
+    });
+    expect(result.lots.find((r) => r.orderReference === 'DONE')).toMatchObject({
+      stage: 'closed',
+      qtyReceived: 3,
+      qtyOnShipments: 3,
+      qtyUnshipped: 0,
+    });
+    expect(result.unshipped.find((r) => r.orderReference === 'DONE')).toBeUndefined();
   });
 
   it('allocates FIFO only to shipments created on or after receipt, and skips cancelled plus closed zero twins', () => {

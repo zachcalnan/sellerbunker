@@ -58,6 +58,14 @@ export type PrepUnshippedLot = {
   matchedShipmentIds: string[];
 };
 
+export type PrepLotStage = 'not_arrived' | 'at_prep' | 'closed';
+
+export type PrepLot = PrepUnshippedLot & {
+  stage: PrepLotStage;
+  discrepancies: string | null;
+  damages: string | null;
+};
+
 export type PrepNotCheckedInLot = {
   asin: string | null;
   sku: string | null;
@@ -330,6 +338,7 @@ export function allocatePrepUnshipped(opts: {
   checkedInLots: number;
   checkedInUnits: number;
   unshipped: PrepUnshippedLot[];
+  lots: PrepLot[];
   notCheckedIn: PrepNotCheckedInLot[];
   unresolved: PrepUnresolvedLot[];
 } {
@@ -391,6 +400,53 @@ export function allocatePrepUnshipped(opts: {
   });
 
   const unshipped: PrepUnshippedLot[] = [];
+  const allLots: PrepLot[] = [];
+  const pushLot = (lot: PrepInboundSheetRow, received: number, allocated: number, matched: string[]) => {
+    const qtyUnshipped = Math.max(0, received - allocated);
+    const days =
+      lot.dateReceivedIso != null ? daysBetweenIso(lot.dateReceivedIso, today) : null;
+    const stage: PrepLotStage = !lot.checkedIn || received <= 0
+      ? 'not_arrived'
+      : qtyUnshipped <= 0
+        ? 'closed'
+        : 'at_prep';
+    const row: PrepLot = {
+      asin: lot.asin,
+      sku: lot.sku,
+      productName: lot.productName,
+      orderReference: lot.orderReference,
+      supplier: lot.supplier,
+      inboundDate: lot.inboundDate,
+      dateReceived: lot.dateReceived,
+      daysAtPrep: days,
+      qtyExpected: lot.qtyExpected,
+      qtyReceived: received,
+      qtyOnShipments: allocated,
+      qtyUnshipped,
+      checkInStatus: lot.checkInStatus,
+      location: lot.location,
+      checkInTracking: lot.checkInTracking,
+      notes: lot.notes,
+      matchedShipmentIds: matched,
+      stage,
+      discrepancies: lot.discrepancies,
+      damages: lot.damages,
+    };
+    allLots.push(row);
+    if (stage !== 'at_prep') return;
+    if (days != null && days < minDays) return;
+    const { stage: _stage, discrepancies: _d, damages: _dmg, ...open } = row;
+    void _stage;
+    void _d;
+    void _dmg;
+    unshipped.push(open);
+  };
+
+  for (const row of opts.rows) {
+    if (!row.asin && !row.sku) continue;
+    if (!row.checkedIn) pushLot(row, 0, 0, []);
+  }
+
   for (const lot of lots) {
     const received = Math.max(0, lot.qtyReceived ?? 0);
     let need = received;
@@ -419,30 +475,7 @@ export function allocatePrepUnshipped(opts: {
         if (need <= 0) break;
       }
     }
-    const qtyUnshipped = Math.max(0, received - allocated);
-    if (qtyUnshipped <= 0) continue;
-    const days =
-      lot.dateReceivedIso != null ? daysBetweenIso(lot.dateReceivedIso, today) : null;
-    if (days != null && days < minDays) continue;
-    unshipped.push({
-      asin: lot.asin,
-      sku: lot.sku,
-      productName: lot.productName,
-      orderReference: lot.orderReference,
-      supplier: lot.supplier,
-      inboundDate: lot.inboundDate,
-      dateReceived: lot.dateReceived,
-      daysAtPrep: days,
-      qtyExpected: lot.qtyExpected,
-      qtyReceived: received,
-      qtyOnShipments: allocated,
-      qtyUnshipped,
-      checkInStatus: lot.checkInStatus,
-      location: lot.location,
-      checkInTracking: lot.checkInTracking,
-      notes: lot.notes,
-      matchedShipmentIds: matched,
-    });
+    pushLot(lot, received, allocated, matched);
   }
 
   const checkedInUnits = checkedIn.reduce((s, r) => s + Math.max(0, r.qtyReceived ?? 0), 0);
@@ -450,6 +483,7 @@ export function allocatePrepUnshipped(opts: {
     checkedInLots: checkedIn.length,
     checkedInUnits,
     unshipped,
+    lots: allLots,
     notCheckedIn,
     unresolved,
   };

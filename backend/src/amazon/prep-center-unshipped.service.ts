@@ -7,6 +7,7 @@ import {
   londonToday,
   parsePrepInboundSheetRows,
   pickRichestShipmentCopies,
+  type PrepLot,
   type PrepShipmentAllocLine,
   type PrepUnshippedLot,
 } from './prep-center-unshipped.util';
@@ -24,6 +25,7 @@ export type PrepUnshippedResponse = {
   unshipped: Array<
     PrepUnshippedLot & { imageUrl: string | null; catalogTitle: string | null }
   >;
+  lots: Array<PrepLot & { imageUrl: string | null; catalogTitle: string | null }>;
   notCheckedIn?: ReturnType<typeof allocatePrepUnshipped>['notCheckedIn'];
   unresolved: ReturnType<typeof allocatePrepUnshipped>['unresolved'];
 };
@@ -56,6 +58,7 @@ export class PrepCenterUnshippedService {
       includeNotCheckedIn: opts.includeNotCheckedIn === true,
     });
     const enriched = await this.attachCatalog(orgId, allocated.unshipped);
+    const lots = await this.attachCatalog(orgId, allocated.lots);
     const unshippedUnits = enriched.reduce((s, r) => s + r.qtyUnshipped, 0);
     const body: PrepUnshippedResponse = {
       generatedAt: new Date().toISOString(),
@@ -68,6 +71,7 @@ export class PrepCenterUnshippedService {
         unshippedUnits,
       },
       unshipped: enriched,
+      lots,
       unresolved: allocated.unresolved,
     };
     if (opts.includeNotCheckedIn) body.notCheckedIn = allocated.notCheckedIn;
@@ -128,7 +132,7 @@ export class PrepCenterUnshippedService {
     return lines;
   }
 
-  private async attachCatalog(orgId: string, lots: PrepUnshippedLot[]) {
+  private async attachCatalog<T extends PrepUnshippedLot>(orgId: string, lots: T[]) {
     const asins = [...new Set(lots.map((l) => l.asin).filter((a): a is string => Boolean(a)))];
     const members = await this.users.getOrgMemberUserIds(orgId);
     const products =
