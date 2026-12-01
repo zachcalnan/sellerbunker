@@ -4,7 +4,8 @@ import { RedisService } from '../redis/redis.service';
 import { GoogleSheetsClient } from './google-sheets.client';
 
 const SPREADSHEET_ID = '1LOELZ22INpHa0_4eLLEbNxtseBovRJ-YVP_osTFsVfU';
-const CACHE_KEY = 'prep-billing:last-3-months:v4';
+const CACHE_KEY = 'prep-billing:last-3-months:v5';
+const UK_VAT_RATE = 0.2;
 const CACHE_TTL_SEC = 12 * 60 * 60;
 
 const MONTH_NAMES = [
@@ -33,7 +34,7 @@ export type PrepBillingMonth = {
 export type PrepBillingResponse = {
   enabled: boolean;
   currency: 'GBP';
-  vatInclusive: false;
+  vatInclusive: true;
   updatedAt: string | null;
   months: PrepBillingMonth[];
 };
@@ -80,7 +81,7 @@ export class PrepBillingSheetService {
     const empty: PrepBillingResponse = {
       enabled: false,
       currency: 'GBP',
-      vatInclusive: false,
+      vatInclusive: true,
       updatedAt: null,
       months: [],
     };
@@ -108,7 +109,7 @@ export class PrepBillingSheetService {
     const body: PrepBillingResponse = {
       enabled: true,
       currency: 'GBP',
-      vatInclusive: false,
+      vatInclusive: true,
       updatedAt: new Date().toISOString(),
       months,
     };
@@ -170,6 +171,7 @@ export class PrepBillingSheetService {
         const fallback = await this.sheets.getValues(`'${name}'!FZ5`, SPREADSHEET_ID);
         cost = parsePrepBillingMoney(fallback?.[0]?.[0]);
       }
+      if (cost != null) cost = Math.round(cost * (1 + UK_VAT_RATE) * 100) / 100;
       const costPerUnit =
         cost != null && unitsSent != null && unitsSent > 0
           ? Math.round((cost / unitsSent) * 100) / 100
