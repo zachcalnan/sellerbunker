@@ -1586,9 +1586,6 @@ function CostOfGoodsInner() {
             </a>
           </div>
         </div>
-        <p className="mt-2 max-w-3xl text-xs text-[var(--muted-foreground)]">
-          Amazon rejected the CSV. On their page, download the sourcing-cost file, then use Fill Amazon’s file. We write the unit cost ex VAT into Seller New Cost and leave Amazon’s other columns alone. Upload the downloaded .txt there.
-        </p>
         <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
             <span className="sr-only">COGS filter</span>
