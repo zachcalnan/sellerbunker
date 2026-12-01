@@ -20,6 +20,7 @@ import { LinkAmazonAccountDto } from './dto/link-amazon-account.dto';
 import { CreatePurchaseDto } from './dto/create-purchase.dto';
 import type { CheckoutAddressProfile } from './purchase-sheet-checkout-address.util';
 import { buildPrepInboundLinesFromIngest } from './prep-center-inbound-sheet.util';
+import { PrepBillingSheetService } from './prep-billing-sheet.service';
 import { PrepCenterInboundSheetService } from './prep-center-inbound-sheet.service';
 import { ProductFinderService } from './product-finder.service';
 import { PurchaseScreenshotExtractService } from './purchase-screenshot-extract.service';
@@ -57,6 +58,7 @@ export class AmazonController {
     private readonly purchaseSheetCheckoutAddress: PurchaseSheetCheckoutAddressService,
     private readonly purchaseScreenshotExtract: PurchaseScreenshotExtractService,
     private readonly productFinder: ProductFinderService,
+    private readonly prepBillingSheet: PrepBillingSheetService,
     private readonly prepCenterInboundSheet: PrepCenterInboundSheetService,
     private readonly dealCheck: DealCheckService,
     private readonly keepa: KeepaClient,
@@ -284,6 +286,17 @@ ping() {
    * Stock cost (COGS) by exclusive pipeline stage for the dashboard widget.
    * GET /api/amazon/dashboard/stock-cost-pipeline
    */
+  /**
+   * Prep-centre billing for the last three month tabs (Zefa sheet).
+   * Cached 12 hours. Only returned for Zach's org.
+   * GET /api/amazon/dashboard/prep-billing
+   */
+  @UseGuards(ClerkAuthGuard)
+  @Get('dashboard/prep-billing')
+  getPrepBilling(@Req() req: { user: { orgId: string } }) {
+    return this.prepBillingSheet.getLastThreeMonths(req.user.orgId);
+  }
+
   @UseGuards(ClerkAuthGuard)
   @Get('dashboard/stock-cost-pipeline')
   getStockCostPipeline(

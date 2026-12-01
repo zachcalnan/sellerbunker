@@ -1161,6 +1161,11 @@ function HomeInner() {
                   currency={effectiveCurrency}
                   maxRows={hasSubscriptionAccess ? 10 : 5}
                 />
+                <PrepBillingMonths
+                  baseUrl={baseUrl}
+                  isSignedIn={isSignedIn}
+                  getToken={getToken}
+                />
                 {isLocked && (
                   <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)]">
                     <span className="mr-2">🔒</span>
@@ -1329,6 +1334,90 @@ export default function Home() {
     </Suspense>
   );
 }
+type PrepBillingMonth = {
+  month: string;
+  year: number;
+  cost: number | null;
+  unitsSent: number | null;
+  costPerUnit: number | null;
+};
+
+function PrepBillingMonths({
+  baseUrl,
+  isSignedIn,
+  getToken,
+}: {
+  baseUrl: string;
+  isSignedIn: boolean | undefined;
+  getToken: (args: { template?: string }) => Promise<string | null>;
+}) {
+  const searchParams = useSearchParams();
+  const devImpersonate = searchParams.get("impersonate");
+  const [months, setMonths] = useState<PrepBillingMonth[] | null>(null);
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const token = await getToken({ template: "backend" });
+        const url = new URL(`${baseUrl}/api/amazon/dashboard/prep-billing`);
+        if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+        const res = await fetch(url.toString(), {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...getDevImpersonationHeaders(devImpersonate),
+          },
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as { enabled?: boolean; months?: PrepBillingMonth[] };
+        if (cancelled || !json.enabled || !json.months?.length) return;
+        setMonths(json.months);
+      } catch {
+        /* leave hidden */
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, getToken, baseUrl, devImpersonate]);
+
+  if (!months) return null;
+
+  return (
+    <div className="flex w-full flex-col rounded-xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-[var(--surface)] to-emerald-500/5 p-3 ring-1 ring-amber-500/15 sm:p-4">
+      <div className="mb-2 flex items-end justify-between gap-2">
+        <h2 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-800 dark:text-amber-300 sm:text-sm sm:tracking-[0.18em]">
+          Prep cost
+        </h2>
+        <p className="text-[10px] text-[var(--muted-foreground)]">Last 3 months · pre-VAT</p>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {months.map((m) => (
+          <div
+            key={`${m.year}-${m.month}`}
+            className="flex min-h-[5.5rem] flex-col justify-between rounded-lg border border-amber-400/30 bg-amber-500/10 p-2.5"
+          >
+            <p className="text-[9px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200 sm:text-[10px]">
+              {m.month}
+            </p>
+            <div>
+              <p className="text-lg font-bold tabular-nums leading-tight text-amber-950 dark:text-amber-100 sm:text-xl">
+                {m.cost == null ? "—" : formatCurrency(m.cost, "GBP", 2)}
+              </p>
+              <p className="mt-0.5 text-[9px] font-medium tabular-nums text-amber-800/80 dark:text-amber-200/80">
+                {m.unitsSent == null ? "—" : `${m.unitsSent.toLocaleString()} sent`}
+                {m.costPerUnit != null ? ` · ${formatCurrency(m.costPerUnit, "GBP", 2)}/unit` : ""}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 type RecentOrdersProps = {
   baseUrl: string;
   isSignedIn: boolean | undefined;

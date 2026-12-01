@@ -18,6 +18,7 @@ import { PurchaseSheetOrderWriteService } from './purchase-sheet-order-write.ser
 import { PurchaseSheetCheckoutAddressService } from './purchase-sheet-checkout-address.service';
 import { PurchaseScreenshotExtractService } from './purchase-screenshot-extract.service';
 import { ProductFinderService } from './product-finder.service';
+import { PrepBillingSheetService } from './prep-billing-sheet.service';
 import { PrepCenterInboundSheetService } from './prep-center-inbound-sheet.service';
 import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { PushModule } from '../push/push.module';
@@ -52,6 +53,7 @@ import { DealCheckService } from './deal-check.service';
     PurchaseSheetCheckoutAddressService,
     PurchaseScreenshotExtractService,
     ProductFinderService,
+    PrepBillingSheetService,
     PrepCenterInboundSheetService,
     StockCostSheetReadService,
     KeepaClient,
