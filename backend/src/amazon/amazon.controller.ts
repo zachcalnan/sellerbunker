@@ -300,6 +300,17 @@ ping() {
   }
 
   /**
+   * FBA inbound / partnered-carrier (UPS etc.) spend for the last 3 calendar months.
+   * Source: Finances ServiceFeeEventList (FBAInboundTransportationFee etc.). Cached 6h.
+   * GET /api/amazon/dashboard/shipment-carrier-costs
+   */
+  @UseGuards(ClerkAuthGuard)
+  @Get('dashboard/shipment-carrier-costs')
+  getShipmentCarrierCosts(@Req() req: { user: { orgId: string } }) {
+    return this.amazonService.getShipmentCarrierCosts(req.user.orgId);
+  }
+
+  /**
    * Checked-in prep stock that is not on an FBA shipment yet.
    * GET /api/amazon/prep-center/unshipped?minDaysAtPrep=0&includeNotCheckedIn=false
    */

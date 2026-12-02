@@ -51,6 +51,13 @@ import {
   parseFinancesShipmentItemFeesSignedTotal,
 } from './finances-item-fee-parse.util';
 import {
+  inboundShippingSpendFromSigned,
+  isInboundTransportFeeLabel,
+  lastThreeCalendarMonths,
+  sumInboundShippingFromFinancialEventsBucket,
+  sumInboundShippingFromServiceFeeEvent,
+} from './inbound-shipping-finances.util';
+import {
   parseFeesEstimateBreakdown as parseProductFeesEstimateBreakdown,
   parseFeesEstimateBreakdownForRepricerFloor,
 } from './product-fees-estimate-parse.util';
@@ -3960,6 +3967,139 @@ export class AmazonService {
       start: cost.start,
       end: cost.end,
     };
+  }
+
+  /**
+   * Amazon Partnered Carrier / FBA inbound transport spend for the last 3 calendar
+   * months (UTC), from Finances `ServiceFeeEventList` (e.g. FBAInboundTransportationFee).
+   * Cached per org. Amounts are positive GBP spend (abs of signed Finances charges).
+   * Does **not** include seller-arranged carriers paid outside Amazon.
+   */
+  async getShipmentCarrierCosts(orgId: string): Promise<{
+    enabled: boolean;
+    currency: 'GBP';
+    source: 'amazon_finances_inbound_transport';
+    sourceLabel: string;
+    updatedAt: string | null;
+    totalLastThreeMonths: number;
+    months: Array<{
+      month: string;
+      year: number;
+      cost: number;
+      eventCount: number;
+    }>;
+    byFeeType: Array<{ feeType: string; cost: number }>;
+  }> {
+    const sourceLabel =
+      'Amazon Partnered Carrier (UPS etc.) billed via Finances inbound transport fees';
+    const empty = {
+      enabled: false,
+      currency: 'GBP' as const,
+      source: 'amazon_finances_inbound_transport' as const,
+      sourceLabel,
+      updatedAt: null,
+      totalLastThreeMonths: 0,
+      months: [] as Array<{
+        month: string;
+        year: number;
+        cost: number;
+        eventCount: number;
+      }>,
+      byFeeType: [] as Array<{ feeType: string; cost: number }>,
+    };
+
+    const cacheKey = `shipment-carrier-costs:v1:${orgId}`;
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as typeof empty & { enabled?: boolean };
+        if (parsed && Array.isArray(parsed.months)) {
+          return { ...parsed, enabled: true, currency: 'GBP', source: 'amazon_finances_inbound_transport' };
+        }
+      }
+    } catch {
+      /* refresh */
+    }
+
+    const amazonAggUserIds = await this.getOrgAmazonAggregateUserIds(orgId);
+    if (amazonAggUserIds.length === 0) return empty;
+
+    let credentials: SpApiCredentials;
+    try {
+      credentials = await this.getAmazonCredentialsForOrg(orgId);
+    } catch {
+      return empty;
+    }
+
+    const targets = lastThreeCalendarMonths();
+    const months: Array<{
+      month: string;
+      year: number;
+      cost: number;
+      eventCount: number;
+    }> = [];
+    const byFeeTypeAcc: Record<string, number> = {};
+    const readAmt = (block: unknown) => this.readFinancesCurrencyAmount(block);
+
+    for (const target of targets) {
+      let signed = 0;
+      let eventCount = 0;
+      try {
+        const range = await this.fetchFinancialEventsPostedRangeAllPages(
+          credentials,
+          target.startIso,
+          target.endIso,
+        );
+        const bucket = this.getFinancialEventsBucket(range.merged);
+        const sums = sumInboundShippingFromFinancialEventsBucket(bucket, readAmt);
+        signed = sums.signedTotal;
+        eventCount = sums.eventCount;
+        for (const [ft, amt] of Object.entries(sums.byFeeType)) {
+          byFeeTypeAcc[ft] = Math.round(((byFeeTypeAcc[ft] ?? 0) + amt) * 100) / 100;
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.logger.warn(
+          `[getShipmentCarrierCosts] ${target.name} ${target.year} failed: ${msg}`,
+        );
+      }
+      months.push({
+        month: target.name,
+        year: target.year,
+        cost: inboundShippingSpendFromSigned(signed),
+        eventCount,
+      });
+      // Soft throttle between month windows
+      await new Promise<void>((r) => setTimeout(r, 250));
+    }
+
+    const totalLastThreeMonths =
+      Math.round(months.reduce((s, m) => s + m.cost, 0) * 100) / 100;
+    const byFeeType = Object.entries(byFeeTypeAcc)
+      .map(([feeType, signedAmt]) => ({
+        feeType,
+        cost: inboundShippingSpendFromSigned(signedAmt),
+      }))
+      .sort((a, b) => b.cost - a.cost);
+
+    const body = {
+      enabled: true,
+      currency: 'GBP' as const,
+      source: 'amazon_finances_inbound_transport' as const,
+      sourceLabel,
+      updatedAt: new Date().toISOString(),
+      totalLastThreeMonths,
+      months,
+      byFeeType,
+    };
+
+    try {
+      await this.redis.set(cacheKey, JSON.stringify(body), 6 * 60 * 60);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`[getShipmentCarrierCosts] cache write failed: ${msg}`);
+    }
+    return body;
   }
 
   private stockCostPipelineCacheKey(
@@ -10397,21 +10537,52 @@ export class AmazonService {
 
     const serviceFees = fe.ServiceFeeEventList ?? fe.serviceFeeEventList ?? [];
     if (Array.isArray(serviceFees)) {
+      const readAmt = (block: unknown) => this.readFinancesCurrencyAmount(block);
       for (const ev of serviceFees) {
         if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
         const o = ev as Record<string, unknown>;
-        const desc = String(o.FeeReason ?? o.feeReason ?? o.FeeDescription ?? o.feeDescription ?? '').trim();
-        const amt = this.readFinancesCurrencyAmount(o.FeeAmount ?? o.feeAmount ?? o.Amount ?? o.amount);
-        if (amt === 0) continue;
-        const d = desc.toLowerCase();
-        if (d.includes('subscription')) {
-          amazonSubscriptionFees += amt;
-        } else if (d.includes('storage')) {
-          amazonStorageFees += amt;
-        } else if (d.includes('inbound') || d.includes('transport') || (d.includes('shipping') && d.includes('fba'))) {
-          amazonInboundShippingFees += amt;
+        const reason = String(o.FeeReason ?? o.feeReason ?? '').trim();
+        const desc = String(
+          o.FeeDescription ?? o.feeDescription ?? '',
+        ).trim();
+        const labelBlob = `${reason} ${desc}`.toLowerCase();
+        const inbound = sumInboundShippingFromServiceFeeEvent(ev, readAmt);
+        if (inbound.signed !== 0) {
+          amazonInboundShippingFees += inbound.signed;
+          continue;
+        }
+        const feeList = o.FeeList ?? o.feeList;
+        const feeParts: { label: string; amt: number }[] = [];
+        if (Array.isArray(feeList) && feeList.length > 0) {
+          for (const fee of feeList) {
+            if (!fee || typeof fee !== 'object' || Array.isArray(fee)) continue;
+            const f = fee as Record<string, unknown>;
+            const feeType = String(
+              f.FeeType ?? f.feeType ?? f.Type ?? '',
+            ).trim();
+            const amt = readAmt(
+              f.FeeAmount ?? f.feeAmount ?? f.Amount ?? f.amount,
+            );
+            if (amt === 0) continue;
+            feeParts.push({ label: feeType || reason || desc, amt });
+          }
         } else {
-          otherAdjustments += amt;
+          const amt = readAmt(
+            o.FeeAmount ?? o.feeAmount ?? o.Amount ?? o.amount,
+          );
+          if (amt !== 0) feeParts.push({ label: reason || desc, amt });
+        }
+        for (const part of feeParts) {
+          const d = `${part.label} ${labelBlob}`.toLowerCase();
+          if (d.includes('subscription')) {
+            amazonSubscriptionFees += part.amt;
+          } else if (d.includes('storage')) {
+            amazonStorageFees += part.amt;
+          } else if (isInboundTransportFeeLabel(part.label)) {
+            amazonInboundShippingFees += part.amt;
+          } else {
+            otherAdjustments += part.amt;
+          }
         }
       }
     }

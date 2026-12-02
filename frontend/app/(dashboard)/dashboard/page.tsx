@@ -1166,6 +1166,11 @@ function HomeInner() {
                   isSignedIn={isSignedIn}
                   getToken={getToken}
                 />
+                <ShipmentCarrierCostMonths
+                  baseUrl={baseUrl}
+                  isSignedIn={isSignedIn}
+                  getToken={getToken}
+                />
                 {isLocked && (
                   <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)]">
                     <span className="mr-2">🔒</span>
@@ -1342,6 +1347,13 @@ type PrepBillingMonth = {
   costPerUnit: number | null;
 };
 
+type ShipmentCarrierCostMonth = {
+  month: string;
+  year: number;
+  cost: number;
+  eventCount: number;
+};
+
 function PrepBillingMonths({
   baseUrl,
   isSignedIn,
@@ -1427,6 +1439,103 @@ function PrepBillingMonths({
           </div>
         ))
         }
+      </div>
+    </div>
+  );
+}
+
+function ShipmentCarrierCostMonths({
+  baseUrl,
+  isSignedIn,
+  getToken,
+}: {
+  baseUrl: string;
+  isSignedIn: boolean | undefined;
+  getToken: (args: { template?: string }) => Promise<string | null>;
+}) {
+  const searchParams = useSearchParams();
+  const devImpersonate = searchParams.get("impersonate");
+  const [months, setMonths] = useState<ShipmentCarrierCostMonth[] | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "hidden" | "error">("loading");
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const token = await getToken({ template: "backend" });
+        const url = new URL(`${baseUrl}/api/amazon/dashboard/shipment-carrier-costs`);
+        if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+        const res = await fetch(url.toString(), {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...getDevImpersonationHeaders(devImpersonate),
+          },
+        });
+        if (cancelled) return;
+        if (!res.ok) {
+          setStatus("error");
+          return;
+        }
+        const json = (await res.json()) as {
+          enabled?: boolean;
+          months?: ShipmentCarrierCostMonth[];
+        };
+        if (!json.enabled || !json.months?.length) {
+          setStatus("hidden");
+          return;
+        }
+        setMonths(json.months);
+        setStatus("ready");
+      } catch {
+        if (!cancelled) setStatus("error");
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, getToken, baseUrl, devImpersonate]);
+
+  if (status === "hidden") return null;
+
+  return (
+    <div className="flex w-full flex-col rounded-xl border border-sky-500/30 bg-gradient-to-br from-sky-500/10 via-[var(--surface)] to-cyan-500/5 p-3 ring-1 ring-sky-500/15 sm:p-4">
+      <div className="mb-2 flex items-end justify-between gap-2">
+        <h2 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-sky-800 dark:text-sky-300 sm:text-sm sm:tracking-[0.18em]">
+          Shipment cost
+        </h2>
+        <p className="text-[10px] text-[var(--muted-foreground)]">Last 3 months · UPS / carriers</p>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {status !== "ready" || !months ? (
+          <p className="col-span-3 text-xs text-sky-800 dark:text-sky-200">
+            {status === "error"
+              ? "Shipment cost could not load. Refresh the page."
+              : "Loading shipment cost…"}
+          </p>
+        ) : (
+          months.map((m) => (
+            <div
+              key={`${m.year}-${m.month}`}
+              className="flex min-h-[5.5rem] flex-col justify-between rounded-lg border border-sky-400/30 bg-sky-500/10 p-2.5"
+            >
+              <p className="text-[9px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200 sm:text-[10px]">
+                {m.month}
+              </p>
+              <div>
+                <p className="text-lg font-bold tabular-nums leading-tight text-sky-950 dark:text-sky-100 sm:text-xl">
+                  {formatCurrency(m.cost, "GBP", 2)}
+                </p>
+                <p className="mt-0.5 text-[9px] font-medium tabular-nums text-sky-800/80 dark:text-sky-200/80">
+                  {m.eventCount > 0
+                    ? `${m.eventCount.toLocaleString()} charge${m.eventCount === 1 ? "" : "s"}`
+                    : "No charges"}
+                </p>
+              </div>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

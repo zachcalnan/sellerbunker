@@ -57,12 +57,35 @@ type ShipmentRow = {
   items?: ShipmentItemLine[];
 };
 
+type CarrierCostMonth = {
+  month: string;
+  year: number;
+  cost: number;
+  eventCount: number;
+};
+
+type CarrierCostsSummary = {
+  enabled: boolean;
+  totalLastThreeMonths: number;
+  months: CarrierCostMonth[];
+  byFeeType?: Array<{ feeType: string; cost: number }>;
+};
+
 const PAGE_SIZE = 100;
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function formatGbp(amount: number): string {
+  return new Intl.NumberFormat("en-GB", {
+    style: "currency",
+    currency: "GBP",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
 }
 
 const LIFECYCLE_LABELS: Record<string, string> = {
@@ -653,6 +676,8 @@ export default function ShipmentsPage() {
   const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [carrierCosts, setCarrierCosts] = useState<CarrierCostsSummary | null>(null);
+  const [carrierCostsLoading, setCarrierCostsLoading] = useState(false);
 
   const authHeaders = useCallback(async () => {
     const token = await getToken({ template: "backend" });
@@ -662,6 +687,25 @@ export default function ShipmentsPage() {
       ...(selectedMarketplaceId ? { "x-marketplace-id": selectedMarketplaceId } : {}),
     };
   }, [getToken, devImpersonate, selectedMarketplaceId]);
+
+  const loadCarrierCosts = useCallback(async () => {
+    setCarrierCostsLoading(true);
+    try {
+      const url = new URL(`${baseUrl}/api/amazon/dashboard/shipment-carrier-costs`);
+      if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+      const res = await fetch(url.toString(), { headers: await authHeaders() });
+      if (!res.ok) {
+        setCarrierCosts(null);
+        return;
+      }
+      const json = (await res.json()) as CarrierCostsSummary;
+      setCarrierCosts(json.enabled ? json : null);
+    } catch {
+      setCarrierCosts(null);
+    } finally {
+      setCarrierCostsLoading(false);
+    }
+  }, [authHeaders, baseUrl, devImpersonate]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -712,10 +756,12 @@ export default function ShipmentsPage() {
     if (!isSignedIn) {
       setRows([]);
       setError(null);
+      setCarrierCosts(null);
       return;
     }
     void load();
-  }, [isSignedIn, load]);
+    void loadCarrierCosts();
+  }, [isSignedIn, load, loadCarrierCosts]);
 
   const loadShipmentDetail = useCallback(
     async (row: ShipmentRow) => {
@@ -830,6 +876,42 @@ export default function ShipmentsPage() {
                 </button>
               </div>
             </div>
+            {(carrierCostsLoading || carrierCosts) && (
+              <div className="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2.5">
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-sky-800 dark:text-sky-300">
+                      Shipment transport cost
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-sky-800/70 dark:text-sky-200/70">
+                      UPS / Amazon Partnered Carrier · last 3 months
+                    </p>
+                  </div>
+                  <p className="text-xl font-bold tabular-nums text-sky-950 dark:text-sky-100">
+                    {carrierCostsLoading && !carrierCosts
+                      ? "…"
+                      : formatGbp(carrierCosts?.totalLastThreeMonths ?? 0)}
+                  </p>
+                </div>
+                {carrierCosts?.months?.length ? (
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    {carrierCosts.months.map((m) => (
+                      <div
+                        key={`${m.year}-${m.month}`}
+                        className="rounded-md border border-sky-400/25 bg-sky-500/5 px-2 py-1.5"
+                      >
+                        <p className="text-[9px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200">
+                          {m.month.slice(0, 3)}
+                        </p>
+                        <p className="text-sm font-bold tabular-nums text-sky-950 dark:text-sky-100">
+                          {formatGbp(m.cost)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
 
           {claimable.units > 0 && (
