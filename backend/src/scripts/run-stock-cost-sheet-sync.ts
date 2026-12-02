@@ -81,6 +81,8 @@ async function main() {
           returnedUpdated: sync.returnedUpdated,
           formatsUpdated: sync.formatsUpdated,
           sentFormatsUpdated: sync.sentFormatsUpdated,
+          sentNormalized: sync.sentNormalized,
+          homePrepFormatsCleared: sync.homePrepFormatsCleared,
           septemberSentUpdated: sync.septemberSentUpdated,
           oldSentUpdated: sync.oldSentUpdated,
           septemberCompleteUpdated: sync.septemberCompleteUpdated,
@@ -94,7 +96,7 @@ async function main() {
       ),
     );
     console.log(
-      `Flipped: ToAmazonSent=${sync.sentUpdated} (balance=${sync.balanceSentUpdated}) HomePrepRestored=${sync.homePrepRestored} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated} sentGreen=${sync.sentFormatsUpdated}`,
+      `Flipped: ToAmazonSent=${sync.sentUpdated} (balance=${sync.balanceSentUpdated}) HomePrepRestored=${sync.homePrepRestored} Complete=${sync.completeUpdated} Returned=${sync.returnedUpdated} Delivered=${sync.deliveredUpdated} sentGreen=${sync.sentFormatsUpdated} sentNorm=${sync.sentNormalized} homePrepCleared=${sync.homePrepFormatsCleared}`,
     );
     console.log(
       `Old/Sep: sent old=${sync.oldSentUpdated} Sep=${sync.septemberSentUpdated}; Complete old=${sync.oldCompleteUpdated} Sep=${sync.septemberCompleteUpdated}`,

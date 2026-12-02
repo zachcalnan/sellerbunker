@@ -133,6 +133,7 @@ export class GoogleSheetsClient {
   /**
    * Apply background + text color via repeatCell (userEnteredFormat).
    * `sheetRow` is 1-based (A1); `colIndex0` is 0-based.
+   * Optional `bold` (default true) keeps status cells visually consistent.
    * Returns number of cells submitted (throws on API failure — never silent).
    */
   async batchUpdateCellFormats(
@@ -142,6 +143,8 @@ export class GoogleSheetsClient {
       colIndex0: number;
       backgroundColor: { red: number; green: number; blue: number };
       foregroundColor: { red: number; green: number; blue: number };
+      /** Default true — status cells (sent / Complete / Returned). */
+      bold?: boolean;
     }>,
     spreadsheetId?: string,
   ): Promise<number> {
@@ -158,6 +161,7 @@ export class GoogleSheetsClient {
       const requests: sheets_v4.Schema$Request[] = chunk.map((c) => {
         const row0 = Math.max(0, Math.floor(c.sheetRow) - 1);
         const col0 = Math.max(0, Math.floor(c.colIndex0));
+        const bold = c.bold !== false;
         return {
           repeatCell: {
             range: {
@@ -172,11 +176,12 @@ export class GoogleSheetsClient {
                 backgroundColor: c.backgroundColor,
                 textFormat: {
                   foregroundColor: c.foregroundColor,
+                  bold,
                 },
               },
             },
             fields:
-              'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.foregroundColor',
+              'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.foregroundColor,userEnteredFormat.textFormat.bold',
           },
         };
       });
@@ -196,6 +201,71 @@ export class GoogleSheetsClient {
     }
     this.logger.log(
       `batchUpdateCellFormats: applied ${applied}/${cells.length} cell format(s)`,
+    );
+    return applied;
+  }
+
+  /**
+   * Clear fill / text color / bold back to sheet defaults (neutral).
+   * Used to strip leftover "sent" green from Home/Prep destination cells.
+   */
+  async batchClearCellFormats(
+    cells: Array<{
+      sheetId: number;
+      sheetRow: number;
+      colIndex0: number;
+    }>,
+    spreadsheetId?: string,
+  ): Promise<number> {
+    if (cells.length === 0) return 0;
+    const id = this.resolveSpreadsheetId(spreadsheetId);
+    const sheetId = cells[0]?.sheetId;
+    this.logger.log(
+      `batchClearCellFormats: spreadsheet=${id} sheetId=${sheetId} cells=${cells.length}`,
+    );
+    const chunkSize = 100;
+    let applied = 0;
+    for (let i = 0; i < cells.length; i += chunkSize) {
+      const chunk = cells.slice(i, i + chunkSize);
+      // Omit values while listing fields → Sheets clears those format props.
+      const requests: sheets_v4.Schema$Request[] = chunk.map((c) => {
+        const row0 = Math.max(0, Math.floor(c.sheetRow) - 1);
+        const col0 = Math.max(0, Math.floor(c.colIndex0));
+        return {
+          repeatCell: {
+            range: {
+              sheetId: c.sheetId,
+              startRowIndex: row0,
+              endRowIndex: row0 + 1,
+              startColumnIndex: col0,
+              endColumnIndex: col0 + 1,
+            },
+            cell: {
+              userEnteredFormat: {
+                textFormat: {},
+              },
+            },
+            fields:
+              'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.foregroundColor,userEnteredFormat.textFormat.bold',
+          },
+        };
+      });
+      try {
+        await this.sheets().spreadsheets.batchUpdate({
+          spreadsheetId: id,
+          requestBody: { requests },
+        });
+        applied += chunk.length;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.logger.error(
+          `batchClearCellFormats failed (spreadsheet=${id} sheetId=${sheetId} chunk=${i}-${i + chunk.length - 1}): ${msg}`,
+        );
+        throw e;
+      }
+    }
+    this.logger.log(
+      `batchClearCellFormats: cleared ${applied}/${cells.length} cell format(s)`,
     );
     return applied;
   }

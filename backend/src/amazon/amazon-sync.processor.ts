@@ -594,7 +594,7 @@ export class AmazonSyncProcessor extends WorkerHost {
         const out =
           await this.amazonService.syncPurchaseSheetStagesForOrg(orgId);
         this.logger.log(
-          `[AmazonSync] purchase-sheet-stage-sync org=${orgId}: toAmazonSent=${out.sentUpdated} balanceSent=${out.balanceSentUpdated} homePrepRestored=${out.homePrepRestored} complete=${out.completeUpdated} returned=${out.returnedUpdated} delivered=${out.deliveredUpdated} formats=${out.formatsUpdated} sentFormats=${out.sentFormatsUpdated} oldSent=${out.oldSentUpdated} sepSent=${out.septemberSentUpdated} shippedAsins=${out.shippedAsinCount} soldAsins=${out.soldAsinCount}`,
+          `[AmazonSync] purchase-sheet-stage-sync org=${orgId}: toAmazonSent=${out.sentUpdated} balanceSent=${out.balanceSentUpdated} homePrepRestored=${out.homePrepRestored} complete=${out.completeUpdated} returned=${out.returnedUpdated} delivered=${out.deliveredUpdated} formats=${out.formatsUpdated} sentFormats=${out.sentFormatsUpdated} sentNormalized=${out.sentNormalized} homePrepCleared=${out.homePrepFormatsCleared} oldSent=${out.oldSentUpdated} sepSent=${out.septemberSentUpdated} shippedAsins=${out.shippedAsinCount} soldAsins=${out.soldAsinCount}`,
         );
         if (out.errors.length > 0) {
           this.logger.warn(

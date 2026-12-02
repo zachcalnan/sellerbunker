@@ -18,6 +18,8 @@ import {
   planFinalReturnedUpdatesFromReturns,
   planFinalStatusFormatUpdatesFromValues,
   planSentStatusFormatUpdatesFromValues,
+  planHomePrepDestinationClearFormatsFromValues,
+  planToAmazonSentCaseNormalizeUpdates,
   isPurchaseSheetFinalProtected,
   isPurchaseSheetHomePrepSent,
   planHomePrepSentUpdatesFromShipments,
@@ -34,9 +36,11 @@ import {
   type FinalCompleteUpdate,
   type FinalReturnedUpdate,
   type FinalStatusFormatUpdate,
+  type HomePrepClearFormatUpdate,
   type HomePrepDestinationRestoreUpdate,
   type HomePrepSentUpdate,
   type SentStatusFormatUpdate,
+  type ToAmazonSentNormalizeUpdate,
 } from './stock-cost-sheet.util';
 
 /**
@@ -57,22 +61,24 @@ const SYNC_THROTTLE_SEC = 120;
  * One-shot (then periodic) Final color backfill. Absent → force format even when
  * value-sync is throttled. Set to "done" after a successful format pass; TTL lets
  * greys get re-fixed if someone clears colors later.
+ * v2: force reformat all Complete/Returned with bold + consistent RGB.
  */
-const FORMAT_FORCE_KEY = 'stock-cost:final-format-force:v1';
+const FORMAT_FORCE_KEY = 'stock-cost:final-format-force:v2';
 const FORMAT_FORCE_DONE_TTL_SEC = 6 * 60 * 60;
 /**
- * One-shot (then periodic) Final Complete/Returned → Home/Prep=sent backfill.
+ * One-shot (then periodic) Final Complete/Returned → To Amazon=sent backfill.
  * Sold ⇒ must have been sent; absent key forces the pass even when value-sync
  * is throttled.
  */
 const SENT_FORCE_KEY = 'stock-cost:home-prep-sent-force:v1';
 const SENT_FORCE_DONE_TTL_SEC = 6 * 60 * 60;
 /**
- * One-shot (then periodic) Home/Prep / To Amazon "sent" green color backfill.
+ * One-shot (then periodic) To Amazon "sent" green + Home/Prep destination clear.
  * Absent → force format even when value-sync is throttled. Same Excel greens as
- * Final Complete (#C6EFCE / #006100).
+ * Final Complete (#C6EFCE / #006100). v2: also normalize Sent/SENT → sent and
+ * strip leftover green from HOME / PREP CENTER destination cells.
  */
-const SENT_FORMAT_FORCE_KEY = 'stock-cost:sent-format-force:v1';
+const SENT_FORMAT_FORCE_KEY = 'stock-cost:sent-format-force:v2';
 const SENT_FORMAT_FORCE_DONE_TTL_SEC = 6 * 60 * 60;
 
 /** Exact To Amazon cell value when units have been sent into Amazon. */
@@ -112,6 +118,12 @@ export type DeliveredSyncResult = {
   /** To Amazon cells reformatted green for "sent". */
   sentFormatsUpdated: number;
   sentFormatUpdates: SentStatusFormatUpdate[];
+  /** To Amazon cells rewritten to exact lowercase `sent`. */
+  sentNormalized: number;
+  sentNormalizeUpdates: ToAmazonSentNormalizeUpdate[];
+  /** Home/Prep destination cells cleared of leftover status fill. */
+  homePrepFormatsCleared: number;
+  homePrepClearFormatUpdates: HomePrepClearFormatUpdate[];
   errors: string[];
 };
 
@@ -316,7 +328,8 @@ export class StockCostSheetReadService {
       if (col < 0) continue;
       const letter = col === opts.toAmazonColIndex0 ? toAmzLetter : colIndexToA1(col);
       const row = opts.purchaseValues[u.sheetRow - 1] ?? [];
-      if (!isPurchaseSheetHomePrepSent(row[col])) {
+      // Write when blank/other, or normalize mixed case (Sent / SENT) → sent.
+      if (String(row[col] ?? '').trim() !== TO_AMAZON_SENT_VALUE) {
         valueWrites.push({
           range: `'${opts.tab}'!${letter}${u.sheetRow}`,
           values: [[TO_AMAZON_SENT_VALUE]],
@@ -354,7 +367,7 @@ export class StockCostSheetReadService {
     }
   }
 
-  /** Restore Home/Prep destination cells (clear mistaken "sent"). */
+  /** Restore Home/Prep destination cells (clear mistaken "sent" + leftover green). */
   private async writeHomePrepDestinationRestores(opts: {
     tab: string;
     restoreUpdates: HomePrepDestinationRestoreUpdate[];
@@ -364,6 +377,20 @@ export class StockCostSheetReadService {
       opts.restoreUpdates.map((u) => ({
         range: `'${opts.tab}'!${colIndexToA1(u.homePrepColIndex0)}${u.sheetRow}`,
         values: [[u.destination]],
+      })),
+    );
+    const sheetId = await this.sheets.getSheetIdByTitle(opts.tab);
+    if (sheetId == null) {
+      this.logger.warn(
+        `Home/Prep restore: could not resolve sheetId for tab "${opts.tab}" (format clear skipped)`,
+      );
+      return;
+    }
+    await this.sheets.batchClearCellFormats(
+      opts.restoreUpdates.map((u) => ({
+        sheetId,
+        sheetRow: u.sheetRow,
+        colIndex0: u.homePrepColIndex0,
       })),
     );
   }
@@ -442,7 +469,17 @@ export class StockCostSheetReadService {
       }
       if (sync.sentFormatsUpdated > 0) {
         syncParts.push(
-          `formatted ${sync.sentFormatsUpdated} Home/Prep/To Amazon sent cell(s) green`,
+          `formatted ${sync.sentFormatsUpdated} To Amazon sent cell(s) green`,
+        );
+      }
+      if (sync.sentNormalized > 0) {
+        syncParts.push(
+          `normalized ${sync.sentNormalized} To Amazon cell(s) to sent`,
+        );
+      }
+      if (sync.homePrepFormatsCleared > 0) {
+        syncParts.push(
+          `cleared format on ${sync.homePrepFormatsCleared} Home/Prep destination cell(s)`,
         );
       }
       if (syncParts.length === 0 && sync.skippedThrottle) {
@@ -661,6 +698,7 @@ export class StockCostSheetReadService {
         colIndex0: f.finalColIndex0,
         backgroundColor: f.backgroundColor,
         foregroundColor: f.foregroundColor,
+        bold: true,
       })),
     );
     this.logger.log(
@@ -672,21 +710,52 @@ export class StockCostSheetReadService {
 
   /**
    * Force-apply Excel Complete green on every To Amazon cell whose text is
-   * "sent". Never greens Home/Prep destination cells.
+   * "sent", normalize mixed case to `sent`, and clear leftover green on
+   * Home/Prep destination cells (HOME / PREP CENTER).
    */
   private async applySentStatusFormats(opts: {
     tab: string;
     purchaseValues: unknown[][];
     toAmazonColIndex0: number;
+    homePrepColIndex0: number;
     /** Rows we just marked sent — ensure green even if sheet re-read lagged. */
     ensureSentSheetRows?: number[];
   }): Promise<{
     sentFormatUpdates: SentStatusFormatUpdate[];
+    sentNormalizeUpdates: ToAmazonSentNormalizeUpdate[];
+    homePrepClearFormatUpdates: HomePrepClearFormatUpdate[];
     errors: string[];
   }> {
     const errors: string[] = [];
-    if (opts.toAmazonColIndex0 < 0) {
-      return { sentFormatUpdates: [], errors };
+    const empty = {
+      sentFormatUpdates: [] as SentStatusFormatUpdate[],
+      sentNormalizeUpdates: [] as ToAmazonSentNormalizeUpdate[],
+      homePrepClearFormatUpdates: [] as HomePrepClearFormatUpdate[],
+      errors,
+    };
+    if (opts.toAmazonColIndex0 < 0 && opts.homePrepColIndex0 < 0) {
+      return empty;
+    }
+
+    const sentNormalizeUpdates = planToAmazonSentCaseNormalizeUpdates({
+      values: opts.purchaseValues,
+      toAmazonColIndex0: opts.toAmazonColIndex0,
+    });
+    if (sentNormalizeUpdates.length > 0) {
+      const letter = colIndexToA1(opts.toAmazonColIndex0);
+      await this.sheets.batchUpdateValues(
+        sentNormalizeUpdates.map((u) => ({
+          range: `'${opts.tab}'!${letter}${u.sheetRow}`,
+          values: [[TO_AMAZON_SENT_VALUE]],
+        })),
+      );
+      this.logger.log(
+        `To Amazon sent normalize: rewrote ${sentNormalizeUpdates.length} cell(s) to exact "sent"`,
+      );
+      for (const u of sentNormalizeUpdates) {
+        const row = opts.purchaseValues[u.sheetRow - 1];
+        if (row) row[opts.toAmazonColIndex0] = TO_AMAZON_SENT_VALUE;
+      }
     }
 
     const sentFormatUpdates = planSentStatusFormatUpdatesFromValues({
@@ -699,7 +768,7 @@ export class StockCostSheetReadService {
     );
     for (const sheetRow of opts.ensureSentSheetRows ?? []) {
       const toKey = `${sheetRow}:${opts.toAmazonColIndex0}`;
-      if (!seen.has(toKey)) {
+      if (!seen.has(toKey) && opts.toAmazonColIndex0 >= 0) {
         seen.add(toKey);
         sentFormatUpdates.push({
           sheetRow,
@@ -710,12 +779,26 @@ export class StockCostSheetReadService {
       }
     }
 
-    if (sentFormatUpdates.length === 0) {
+    const homePrepClearFormatUpdates =
+      planHomePrepDestinationClearFormatsFromValues({
+        values: opts.purchaseValues,
+        homePrepColIndex0: opts.homePrepColIndex0,
+      });
+
+    if (
+      sentFormatUpdates.length === 0 &&
+      homePrepClearFormatUpdates.length === 0
+    ) {
       this.logger.log(
-        `Sent status colors: no sent cells to format on "${opts.tab}"`,
+        `Sent status colors: no sent/Home-Prep cells to format on "${opts.tab}"`,
       );
       await this.markSentFormatForceDone();
-      return { sentFormatUpdates, errors };
+      return {
+        sentFormatUpdates,
+        sentNormalizeUpdates,
+        homePrepClearFormatUpdates,
+        errors,
+      };
     }
 
     const sheetId = await this.sheets.getSheetIdByTitle(opts.tab);
@@ -723,27 +806,56 @@ export class StockCostSheetReadService {
       const msg = `CURRENT ORDERS: could not resolve sheetId for tab "${opts.tab}" (sent format skipped)`;
       errors.push(msg);
       this.logger.error(msg);
-      return { sentFormatUpdates: [], errors };
+      return {
+        sentFormatUpdates: [],
+        sentNormalizeUpdates,
+        homePrepClearFormatUpdates: [],
+        errors,
+      };
     }
 
-    this.logger.log(
-      `Sent status colors: applying sheetId=${sheetId} tab="${opts.tab}" toAmzCol=${opts.toAmazonColIndex0} total=${sentFormatUpdates.length}`,
-    );
+    if (homePrepClearFormatUpdates.length > 0) {
+      this.logger.log(
+        `Home/Prep destination formats: clearing sheetId=${sheetId} tab="${opts.tab}" total=${homePrepClearFormatUpdates.length}`,
+      );
+      const cleared = await this.sheets.batchClearCellFormats(
+        homePrepClearFormatUpdates.map((f) => ({
+          sheetId,
+          sheetRow: f.sheetRow,
+          colIndex0: f.homePrepColIndex0,
+        })),
+      );
+      this.logger.log(
+        `Home/Prep destination formats: cleared ${cleared} HOME/PREP CENTER cell(s)`,
+      );
+    }
 
-    const applied = await this.sheets.batchUpdateCellFormats(
-      sentFormatUpdates.map((f) => ({
-        sheetId,
-        sheetRow: f.sheetRow,
-        colIndex0: f.colIndex0,
-        backgroundColor: f.backgroundColor,
-        foregroundColor: f.foregroundColor,
-      })),
-    );
-    this.logger.log(
-      `Sent status colors: reformatted ${applied} sent cell(s) green`,
-    );
+    if (sentFormatUpdates.length > 0) {
+      this.logger.log(
+        `Sent status colors: applying sheetId=${sheetId} tab="${opts.tab}" toAmzCol=${opts.toAmazonColIndex0} total=${sentFormatUpdates.length}`,
+      );
+      const applied = await this.sheets.batchUpdateCellFormats(
+        sentFormatUpdates.map((f) => ({
+          sheetId,
+          sheetRow: f.sheetRow,
+          colIndex0: f.colIndex0,
+          backgroundColor: f.backgroundColor,
+          foregroundColor: f.foregroundColor,
+          bold: true,
+        })),
+      );
+      this.logger.log(
+        `Sent status colors: reformatted ${applied} sent cell(s) green`,
+      );
+    }
+
     await this.markSentFormatForceDone();
-    return { sentFormatUpdates, errors };
+    return {
+      sentFormatUpdates,
+      sentNormalizeUpdates,
+      homePrepClearFormatUpdates,
+      errors,
+    };
   }
 
   /**
@@ -756,7 +868,7 @@ export class StockCostSheetReadService {
    * 4) Amazon returned/refunded → Final = Returned on covered Complete rows (red)
    * 5) Final Complete/Returned → To Amazon=sent (sold ⇒ must have been sent)
    * 6) Force Final cell color backfill for ALL Complete / Returned (raw column scan)
-   * 7) Force To Amazon "sent" green backfill (raw column scan)
+   * 7) Force To Amazon "sent" green + normalize case; clear Home/Prep destination fills
    * Never rewrites £/Unit or Units. Never writes "sent" into Home/Prep.
    *
    * Value writes are throttled; Final→sent and format backfills bypass that
@@ -794,6 +906,10 @@ export class StockCostSheetReadService {
       formatUpdates: [],
       sentFormatsUpdated: 0,
       sentFormatUpdates: [],
+      sentNormalized: 0,
+      sentNormalizeUpdates: [],
+      homePrepFormatsCleared: 0,
+      homePrepClearFormatUpdates: [],
       errors: [],
     };
 
@@ -837,6 +953,8 @@ export class StockCostSheetReadService {
     let returnedUpdates: FinalReturnedUpdate[] = [];
     let formatUpdates: FinalStatusFormatUpdate[] = [];
     let sentFormatUpdates: SentStatusFormatUpdate[] = [];
+    let sentNormalizeUpdates: ToAmazonSentNormalizeUpdate[] = [];
+    let homePrepClearFormatUpdates: HomePrepClearFormatUpdate[] = [];
     const runValueSync = !valueSyncThrottled;
 
     try {
@@ -1131,22 +1249,29 @@ export class StockCostSheetReadService {
         );
       }
 
-      // Force-apply green on every To Amazon "sent" cell (never Home/Prep).
+      // Force-apply green on every To Amazon "sent" + clear Home/Prep destination fills.
       if (
-        toAmazonColIndex0 >= 0 &&
+        (toAmazonColIndex0 >= 0 || homePrepColIndex0 >= 0) &&
         (sentFormatForceNeeded || runValueSync || sentUpdates.length > 0)
       ) {
         const sentFormatted = await this.applySentStatusFormats({
           tab,
           purchaseValues,
           toAmazonColIndex0,
+          homePrepColIndex0,
           ensureSentSheetRows: sentUpdates.map((u) => u.sheetRow),
         });
         sentFormatUpdates = sentFormatted.sentFormatUpdates;
+        sentNormalizeUpdates = sentFormatted.sentNormalizeUpdates;
+        homePrepClearFormatUpdates = sentFormatted.homePrepClearFormatUpdates;
         errors.push(...sentFormatted.errors);
-      } else if (toAmazonColIndex0 < 0 && sentFormatForceNeeded) {
+      } else if (
+        sentFormatForceNeeded &&
+        toAmazonColIndex0 < 0 &&
+        homePrepColIndex0 < 0
+      ) {
         errors.push(
-          'CURRENT ORDERS: To Amazon column not found (sent format backfill skipped)',
+          'CURRENT ORDERS: To Amazon / Home/Prep columns not found (sent format backfill skipped)',
         );
       }
 
@@ -1155,7 +1280,8 @@ export class StockCostSheetReadService {
         sentUpdates.length > 0 ||
         homePrepRestoreUpdates.length > 0 ||
         completeUpdates.length > 0 ||
-        returnedUpdates.length > 0
+        returnedUpdates.length > 0 ||
+        sentNormalizeUpdates.length > 0
       ) {
         await this.invalidatePipelineCache();
       }
@@ -1187,6 +1313,10 @@ export class StockCostSheetReadService {
         formatUpdates,
         sentFormatsUpdated: sentFormatUpdates.length,
         sentFormatUpdates,
+        sentNormalized: sentNormalizeUpdates.length,
+        sentNormalizeUpdates,
+        homePrepFormatsCleared: homePrepClearFormatUpdates.length,
+        homePrepClearFormatUpdates,
         errors,
       };
     } catch (e) {
@@ -1214,6 +1344,10 @@ export class StockCostSheetReadService {
         formatUpdates: [],
         sentFormatsUpdated: 0,
         sentFormatUpdates: [],
+        sentNormalized: 0,
+        sentNormalizeUpdates: [],
+        homePrepFormatsCleared: 0,
+        homePrepClearFormatUpdates: [],
         errors,
       };
     }

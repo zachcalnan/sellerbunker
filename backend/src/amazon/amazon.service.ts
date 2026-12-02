@@ -4155,6 +4155,8 @@ export class AmazonService {
     deliveredUpdated: number;
     formatsUpdated: number;
     sentFormatsUpdated: number;
+    sentNormalized: number;
+    homePrepFormatsCleared: number;
     /** Rows flipped to sent whose purchase date is in September (any year). */
     septemberSentUpdated: number;
     /** Balance/shipment sent flips with purchase age ≥ 75 days. */
@@ -4174,6 +4176,8 @@ export class AmazonService {
       deliveredUpdated: 0,
       formatsUpdated: 0,
       sentFormatsUpdated: 0,
+      sentNormalized: 0,
+      homePrepFormatsCleared: 0,
       septemberSentUpdated: 0,
       oldSentUpdated: 0,
       septemberCompleteUpdated: 0,
@@ -4342,6 +4346,8 @@ export class AmazonService {
       deliveredUpdated: sync.updated,
       formatsUpdated: sync.formatsUpdated,
       sentFormatsUpdated: sync.sentFormatsUpdated,
+      sentNormalized: sync.sentNormalized,
+      homePrepFormatsCleared: sync.homePrepFormatsCleared,
       septemberSentUpdated,
       oldSentUpdated,
       septemberCompleteUpdated,

@@ -17,6 +17,8 @@ import {
   planFinalStatusFormatUpdates,
   planFinalStatusFormatUpdatesFromValues,
   planSentStatusFormatUpdatesFromValues,
+  planHomePrepDestinationClearFormatsFromValues,
+  planToAmazonSentCaseNormalizeUpdates,
   planHomePrepSentUpdatesFromAmazonHeld,
   planHomePrepSentUpdatesFromShipments,
   planHomePrepSentUpdatesFromSalesBalance,
@@ -134,6 +136,46 @@ describe('stock-cost-sheet.util', () => {
         backgroundColor: PURCHASE_SHEET_COMPLETE_BG,
         foregroundColor: PURCHASE_SHEET_COMPLETE_FG,
       },
+    ]);
+  });
+
+  it('plans Home/Prep destination format clears for HOME / PREP CENTER only', () => {
+    const values = [
+      ['ASIN', 'Home/Prep', 'To Amazon'],
+      ['B0A', 'PREP CENTER', 'sent'],
+      ['B0B', 'HOME', ''],
+      ['B0C', 'sent', ''], // mistaken — do not clear as destination
+      ['B0D', '', 'sent'],
+    ];
+    expect(
+      planHomePrepDestinationClearFormatsFromValues({
+        values,
+        homePrepColIndex0: 1,
+      }),
+    ).toEqual([
+      { sheetRow: 2, homePrepColIndex0: 1 },
+      { sheetRow: 3, homePrepColIndex0: 1 },
+    ]);
+  });
+
+  it('plans To Amazon Sent/SENT → exact sent normalize', () => {
+    const values = [
+      ['ASIN', 'To Amazon'],
+      ['B0A', 'SENT'],
+      ['B0B', 'Sent'],
+      ['B0C', 'sent'],
+      ['B0D', 'sent to amazon'],
+      ['B0E', 'HOME'],
+    ];
+    expect(
+      planToAmazonSentCaseNormalizeUpdates({
+        values,
+        toAmazonColIndex0: 1,
+      }),
+    ).toEqual([
+      { sheetRow: 2, toAmazonColIndex0: 1, fromValue: 'SENT' },
+      { sheetRow: 3, toAmazonColIndex0: 1, fromValue: 'Sent' },
+      { sheetRow: 5, toAmazonColIndex0: 1, fromValue: 'sent to amazon' },
     ]);
   });
 

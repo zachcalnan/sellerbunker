@@ -678,13 +678,28 @@ export type FinalStatusFormatUpdate = {
   foregroundColor: PurchaseSheetRgb;
 };
 
-/** Green fill/text for Home/Prep or To Amazon cells whose value is "sent". */
+/** Green fill/text for To Amazon cells whose value is "sent". */
 export type SentStatusFormatUpdate = {
   /** 1-based sheet row */
   sheetRow: number;
   colIndex0: number;
   backgroundColor: PurchaseSheetRgb;
   foregroundColor: PurchaseSheetRgb;
+};
+
+/** Clear leftover status fill on Home/Prep destination cells. */
+export type HomePrepClearFormatUpdate = {
+  /** 1-based sheet row */
+  sheetRow: number;
+  homePrepColIndex0: number;
+};
+
+/** Normalize To Amazon text to exact lowercase `sent`. */
+export type ToAmazonSentNormalizeUpdate = {
+  /** 1-based sheet row */
+  sheetRow: number;
+  toAmazonColIndex0: number;
+  fromValue: string;
 };
 
 /**
@@ -1347,6 +1362,54 @@ export function planSentStatusFormatUpdatesFromValues(opts: {
       colIndex0: opts.toAmazonColIndex0,
       backgroundColor: fmt.backgroundColor,
       foregroundColor: fmt.foregroundColor,
+    });
+  }
+  return out;
+}
+
+/**
+ * Plan clearing fill/font on Home/Prep cells that are destination labels
+ * (HOME / PREP CENTER). Strips leftover "sent" green after the column mix-up.
+ * Does not touch To Amazon.
+ */
+export function planHomePrepDestinationClearFormatsFromValues(opts: {
+  values: unknown[][];
+  homePrepColIndex0: number;
+}): HomePrepClearFormatUpdate[] {
+  if (opts.homePrepColIndex0 < 0) return [];
+  const out: HomePrepClearFormatUpdate[] = [];
+  for (let r = 1; r < opts.values.length; r++) {
+    const row = opts.values[r] ?? [];
+    const dest = normalizePurchaseSheetDestination(row[opts.homePrepColIndex0]);
+    if (!dest) continue;
+    out.push({
+      sheetRow: r + 1,
+      homePrepColIndex0: opts.homePrepColIndex0,
+    });
+  }
+  return out;
+}
+
+/**
+ * Plan To Amazon value rewrites where the cell means "sent" but is not the
+ * exact lowercase `sent` (e.g. Sent / SENT / "sent to amazon").
+ */
+export function planToAmazonSentCaseNormalizeUpdates(opts: {
+  values: unknown[][];
+  toAmazonColIndex0: number;
+}): ToAmazonSentNormalizeUpdate[] {
+  if (opts.toAmazonColIndex0 < 0) return [];
+  const out: ToAmazonSentNormalizeUpdate[] = [];
+  for (let r = 1; r < opts.values.length; r++) {
+    const row = opts.values[r] ?? [];
+    const raw = row[opts.toAmazonColIndex0];
+    if (!isPurchaseSheetToAmazonSent(raw)) continue;
+    const fromValue = String(raw ?? '').trim();
+    if (fromValue === 'sent') continue;
+    out.push({
+      sheetRow: r + 1,
+      toAmazonColIndex0: opts.toAmazonColIndex0,
+      fromValue,
     });
   }
   return out;
