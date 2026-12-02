@@ -2333,6 +2333,25 @@ export class AmazonService {
   }
 
   /**
+   * Org policy for Seller Central–style fee VAT on Product Fees (ex-VAT) amounts.
+   * Used by repricer / stock-cost / deal-check so NON_VAT orgs cost fees inc-VAT.
+   * Finances settled lines are already all-in — do not apply this a second time to them.
+   */
+  async resolveOrgAmazonFeeVatPolicy(orgId: string): Promise<{
+    includeFeeVat: boolean;
+    vatRatePct: number;
+  }> {
+    const vatSettings = await this.getVatSettingsForOrg(orgId);
+    return {
+      includeFeeVat: this.shouldShowAmazonFeesWithVatIncluded(
+        vatSettings,
+        new Date(),
+      ),
+      vatRatePct: vatSettings?.vatRatePct ?? 20,
+    };
+  }
+
+  /**
    * Compute profit and VAT breakdown for an order item based on org VAT settings and order date.
    * Returns profit (ex-VAT for VAT reg, gross for non-VAT). Always computes and returns inc/excl
    * VAT figures (and fee VAT) so we can persist them even when not VAT registered; when the user
@@ -16247,6 +16266,10 @@ try {
    * - Prefer estimated referral + FBA + digital from `products` (UK/EU-style 2% digital fallback).
    * - Else latest settled Finances line **with breakdown** (flat totals without breakdown are unreliable).
    * - Else `estimatedAmazonFeePerUnit` rollup from Product Fees API.
+   *
+   * Product Fees columns are **ex-VAT**. Pass `feeVat.includeFeeVat` for NON_VAT orgs so preview /
+   * bounds match Seller Central all-in (same as deal-check / stock-cost). Finances snapshots are
+   * already all-in — never gross those up again.
    */
   repricerAmazonFeePerUnitFromProduct(
     product: {
@@ -16264,11 +16287,16 @@ try {
       settledFbaFeeTotal?: number | null;
       settledDigitalServiceFeeTotal?: number | null;
     } | null,
+    feeVat?: { includeFeeVat: boolean; vatRatePct: number } | null,
   ): number | null {
     const toNum = (v: unknown): number | null => {
       if (v == null) return null;
       const n = typeof v === 'number' ? v : Number(String(v));
       return Number.isFinite(n) ? n : null;
+    };
+    const maybeGrossProductExVat = (ex: number): number => {
+      if (!feeVat?.includeFeeVat) return Math.round(ex * 100) / 100;
+      return amountInclVatFromEx(ex, feeVat.vatRatePct ?? 20);
     };
 
     const r = toNum(product.estimatedReferralFeePerUnit);
@@ -16284,7 +16312,7 @@ try {
     }
     const sumEstimate = ref + fba + dig;
 
-    if (sumEstimate > 1e-9) return sumEstimate;
+    if (sumEstimate > 1e-9) return maybeGrossProductExVat(sumEstimate);
 
     const hasFinancesBreakdown =
       financesSnapshot != null &&
@@ -16299,7 +16327,7 @@ try {
       }
     }
 
-    return rollup != null ? Math.abs(rollup) : null;
+    return rollup != null ? maybeGrossProductExVat(Math.abs(rollup)) : null;
   }
 
   /**

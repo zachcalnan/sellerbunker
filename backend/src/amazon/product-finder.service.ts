@@ -211,6 +211,7 @@ export class ProductFinderService {
     }
     scored.sort((a, b) => b.similarScore - a.similarScore);
 
+    const feeVat = await this.amazonService.resolveOrgAmazonFeeVatPolicy(orgId);
     const results: Array<Record<string, unknown>> = [];
     for (const { similarScore, row } of scored) {
       const asin = row.asin?.toUpperCase() ?? null;
@@ -220,7 +221,11 @@ export class ProductFinderService {
         ? (Date.now() - elig.checkedAt.getTime()) / 3600000
         : null;
 
-      const fees = this.amazonService.repricerAmazonFeePerUnitFromProduct(row);
+      const fees = this.amazonService.repricerAmazonFeePerUnitFromProduct(
+        row,
+        null,
+        feeVat,
+      );
       const listed = num(row.currentListedPrice);
       const s30 = sales30ById.get(row.id);
       const s90 = sales90ById.get(row.id);

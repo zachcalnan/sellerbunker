@@ -17,6 +17,7 @@ import {
   parseFeesEstimateBreakdownForRepricerFloor,
   parseFeesEstimateListingPrice,
 } from '../amazon/product-fees-estimate-parse.util';
+import { amountInclVatFromEx } from '../common/vat.util';
 
 @Injectable()
 export class RepricerService {
@@ -164,6 +165,7 @@ export class RepricerService {
             productIds,
           )
         : new Map();
+    const feeVat = await this.amazonService.resolveOrgAmazonFeeVatPolicy(orgId);
 
     const mapped = visibleProducts
       .map((p) => {
@@ -181,6 +183,7 @@ export class RepricerService {
             estimatedAmazonFeePerUnit: p.estimatedAmazonFeePerUnit,
           },
           financesSnap.get(p.id) ?? null,
+          feeVat,
         );
         const alignedSafe =
           aligned != null && Number.isFinite(aligned) && aligned >= 0.01 ? aligned : null;
@@ -197,7 +200,9 @@ export class RepricerService {
           alignedSafe != null
             ? alignedSafe
             : rollup != null && Number.isFinite(rollup) && rollup >= 0.01
-              ? Math.abs(rollup)
+              ? feeVat.includeFeeVat
+                ? amountInclVatFromEx(Math.abs(rollup), feeVat.vatRatePct)
+                : Math.abs(rollup)
               : null;
         const profit =
           price != null && cogs != null && feeForPreview != null
@@ -1379,15 +1384,22 @@ export class RepricerService {
    * FBA fulfilment is a flat fee (price-independent). Digital services fee (UK/EU ≈ 2%) is charged
    * on referral+FBA, so it scales with referral.
    *
+   * Product Fees leaves are **ex-VAT**. When `feeVat.includeFeeVat` (NON_VAT orgs), scale k and b
+   * so bounds match Seller Central all-in / deal-check. Finances snapshots are already all-in —
+   * use `repricerFeeModelFromFinancesSnapshot` instead (do not pass feeVat there).
+   *
    * Returns referralRate=null when there is no usable referral basis (caller should fall back to the
    * frozen/finances estimate via repricerAmazonFeePerUnitFromProduct).
    */
-  private repricerFeeModel(product: {
-    estimatedReferralFeePerUnit?: unknown;
-    estimatedFbaFeePerUnit?: unknown;
-    estimatedDigitalServiceFeePerUnit?: unknown;
-    feeEstimateRawJson?: unknown;
-  }): { k: number; b: number; referralRate: number | null } {
+  private repricerFeeModel(
+    product: {
+      estimatedReferralFeePerUnit?: unknown;
+      estimatedFbaFeePerUnit?: unknown;
+      estimatedDigitalServiceFeePerUnit?: unknown;
+      feeEstimateRawJson?: unknown;
+    },
+    feeVat?: { includeFeeVat: boolean; vatRatePct: number } | null,
+  ): { k: number; b: number; referralRate: number | null } {
     const toNum = (v: unknown): number | null => {
       if (v == null) return null;
       const n = typeof v === 'number' ? v : Number(String(v));
@@ -1436,6 +1448,11 @@ export class RepricerService {
     else if (ref + fba > 1e-9) digRate = 0.02;
     if (!Number.isFinite(digRate) || digRate < 0 || digRate > 0.1) digRate = 0.02;
 
+    const vatMult =
+      feeVat?.includeFeeVat === true
+        ? 1 + (feeVat.vatRatePct ?? 20) / 100
+        : 1;
+
     if (referralRate == null) {
       const dig =
         digStored > 1e-9
@@ -1443,12 +1460,20 @@ export class RepricerService {
           : ref + fba > 1e-9
             ? Math.round((ref + fba) * 0.02 * 100) / 100
             : 0;
-      return { k: 0, b: ref + fba + dig, referralRate: null };
+      const flatEx = ref + fba + dig;
+      return {
+        k: 0,
+        b: feeVat?.includeFeeVat
+          ? amountInclVatFromEx(flatEx, feeVat.vatRatePct ?? 20)
+          : flatEx,
+        referralRate: null,
+      };
     }
 
     // fee(price) = referralRate*price + fba + digRate*(referralRate*price + fba)
-    const k = referralRate * (1 + digRate);
-    const b = fba * (1 + digRate);
+    // × VAT multiplier for NON_VAT so min price / ROI floors use all-in fees.
+    const k = referralRate * (1 + digRate) * vatMult;
+    const b = fba * (1 + digRate) * vatMult;
     return { k, b, referralRate };
   }
 
@@ -2270,6 +2295,7 @@ export class RepricerService {
               feesSource: 'finances' | 'order_estimate';
             }
           >();
+    const feeVat = await this.amazonService.resolveOrgAmazonFeeVatPolicy(orgId);
 
     const activeFallback = await (this.prisma as any).repricerRuleSet.findFirst({
       where: { orgId, isActive: true },
@@ -2430,12 +2456,16 @@ export class RepricerService {
           ? this.repricerFeeModelFromFinancesSnapshot(financesSnapRow)
           : null;
       // Price-aware fee from Product Fees (referral FinalFee + pre-promo FBA FeeAmount).
-      const productFeeModel = this.repricerFeeModel({
-        estimatedReferralFeePerUnit: (p as any)?.estimatedReferralFeePerUnit,
-        estimatedFbaFeePerUnit: (p as any)?.estimatedFbaFeePerUnit,
-        estimatedDigitalServiceFeePerUnit: (p as any)?.estimatedDigitalServiceFeePerUnit,
-        feeEstimateRawJson: (p as any)?.feeEstimateRawJson,
-      });
+      // Pass feeVat so NON_VAT orgs cost Product Fees all-in (Finances path stays as stored).
+      const productFeeModel = this.repricerFeeModel(
+        {
+          estimatedReferralFeePerUnit: (p as any)?.estimatedReferralFeePerUnit,
+          estimatedFbaFeePerUnit: (p as any)?.estimatedFbaFeePerUnit,
+          estimatedDigitalServiceFeePerUnit: (p as any)?.estimatedDigitalServiceFeePerUnit,
+          feeEstimateRawJson: (p as any)?.feeEstimateRawJson,
+        },
+        feeVat,
+      );
       const settledFinances = financesSnapRow?.feesSource === 'finances' && financesFeeModel != null;
       // Settled Finances = real money. Until then, take the more expensive of order-estimate vs
       // conservative product fees so FBA promos / thin estimates cannot collapse the ROI floor.
@@ -2470,6 +2500,7 @@ export class RepricerService {
               estimatedAmazonFeePerUnit: p?.estimatedAmazonFeePerUnit,
             },
             financesSnapRow,
+            feeVat,
           );
           fromActive = out != null && Number.isFinite(out) ? Math.abs(out) : null;
         }
