@@ -2254,8 +2254,9 @@ export class AmazonService {
   }
 
   /**
-   * Product fee estimate grossed to Seller Central–style inc-VAT magnitudes (non–VAT-registered).
-   * Stored `products` estimates are ex-VAT; Finances settlement lines are inc-VAT.
+   * Product fee estimate as order-line magnitudes for NON_VAT (Seller Central all-in).
+   * Uses shared `composeDealCheckFees` so DSF fallback + VAT match deal-check / stock-cost.
+   * Stored `products` estimates remain ex-VAT; this is the single ×VAT step for order writes.
    */
   private orderItemFeeEstimateScStyleFromProduct(
     product: {
@@ -2281,23 +2282,31 @@ export class AmazonService {
     const raw = this.orderItemFeeEstimateFromPreSaleProduct(product, quantityOrdered);
     if (!raw) return null;
     if (!this.shouldShowAmazonFeesWithVatIncluded(vatSettings, orderDate)) return raw;
-    const rate = vatSettings?.vatRatePct ?? 20;
-    const grossNeg = (line: number | null): number | null => {
-      if (line == null || !Number.isFinite(line) || Math.abs(line) < 1e-9) return line;
-      const inc = amountInclVatFromEx(Math.abs(line), rate);
-      return -Math.abs(Number(inc.toFixed(2)));
-    };
-    const referralLine = grossNeg(raw.referralLine);
-    const fbaLine = grossNeg(raw.fbaLine);
-    const digitalLine = grossNeg(raw.digitalLine);
-    const sum =
-      Math.abs(referralLine ?? 0) + Math.abs(fbaLine ?? 0) + Math.abs(digitalLine ?? 0);
-    if (sum < 1e-9) return raw;
+    const qty = quantityOrdered > 0 ? quantityOrdered : 1;
+    const composed = composeDealCheckFees({
+      referralFee:
+        raw.referralLine != null ? Math.abs(raw.referralLine) / qty : null,
+      fbaFee: raw.fbaLine != null ? Math.abs(raw.fbaLine) / qty : null,
+      digitalServiceFee:
+        raw.digitalLine != null ? Math.abs(raw.digitalLine) / qty : null,
+      totalFromApi: Math.abs(raw.itemFees) / qty,
+      // Pre-sale helper already applied DSF fallback when missing.
+      applyDigitalServiceFallback: false,
+      includeFeeVat: true,
+      vatRatePct: vatSettings?.vatRatePct ?? 20,
+    });
+    if (!composed || composed.feesTotal < 1e-9) return raw;
+    const neg = (perUnit: number): number =>
+      -Math.abs(Number((perUnit * qty).toFixed(2)));
     return {
-      itemFees: -Math.abs(Number(sum.toFixed(2))),
-      referralLine,
-      fbaLine,
-      digitalLine,
+      itemFees: neg(composed.feesTotal),
+      referralLine:
+        composed.referralFee > 1e-9 ? neg(composed.referralFee) : null,
+      fbaLine: composed.fbaFee > 1e-9 ? neg(composed.fbaFee) : null,
+      digitalLine:
+        composed.digitalServiceFee > 1e-9
+          ? neg(composed.digitalServiceFee)
+          : null,
     };
   }
 
@@ -2365,14 +2374,38 @@ export class AmazonService {
     const safeQty = quantity > 0 ? quantity : 1;
     const costPerUnit = cogsTotal != null ? cogsTotal / safeQty : null;
 
-    // Fee VAT: Amazon fee **magnitudes** are ex-VAT; `itemFees` is stored ≤ 0. VAT applies to |fees|, not lost when negative.
-    const amazonFeesExVat = Math.round(itemFees * 100) / 100;
+    const notVatRegisteredOrBeforeEffective =
+      !vatSettings ||
+      vatSettings.vatRegistrationType === 'NON_VAT_REGISTERED' ||
+      (vatSettings.vatEffectiveDate != null && orderDate < vatSettings.vatEffectiveDate);
+
+    /**
+     * Order-line `itemFees` convention:
+     * - NON_VAT (and pre-effective): already Seller Central **all-in** (Finances tax lines,
+     *   or ScStyle Product Fees estimate). Do **not** ×1.2 again → that produced £11.05 on £9.21.
+     * - VAT-registered after effective date: ex-VAT magnitudes.
+     */
     const feeMag = Math.abs(itemFees);
-    const amazonFeesVatAmount =
-      feeMag > 1e-9 ? Math.round(vatAmountFromEx(feeMag, rate) * 100) / 100 : 0;
-    const amazonFeesIncVat = Math.round(
-      (itemFees < 0 ? itemFees - amazonFeesVatAmount : itemFees + amazonFeesVatAmount) * 100,
-    ) / 100;
+    let amazonFeesExVat: number;
+    let amazonFeesIncVat: number;
+    let amazonFeesVatAmount: number;
+    if (notVatRegisteredOrBeforeEffective) {
+      amazonFeesIncVat = Math.round(itemFees * 100) / 100;
+      const exMag =
+        feeMag > 1e-9 ? amountExVatFromIncl(feeMag, rate) : 0;
+      amazonFeesVatAmount =
+        feeMag > 1e-9 ? Math.round((feeMag - exMag) * 100) / 100 : 0;
+      amazonFeesExVat =
+        itemFees < 0 ? -exMag : itemFees > 0 ? exMag : 0;
+    } else {
+      amazonFeesExVat = Math.round(itemFees * 100) / 100;
+      amazonFeesVatAmount =
+        feeMag > 1e-9 ? Math.round(vatAmountFromEx(feeMag, rate) * 100) / 100 : 0;
+      amazonFeesIncVat = Math.round(
+        (itemFees < 0 ? itemFees - amazonFeesVatAmount : itemFees + amazonFeesVatAmount) *
+          100,
+      ) / 100;
+    }
     const feeVat = {
       amazonFeesExVat,
       amazonFeesIncVat,
@@ -2395,11 +2428,6 @@ export class AmazonService {
       prepVatAmount: null,
       ...feeVat,
     };
-
-    const notVatRegisteredOrBeforeEffective =
-      !vatSettings ||
-      vatSettings.vatRegistrationType === 'NON_VAT_REGISTERED' ||
-      (vatSettings.vatEffectiveDate != null && orderDate < vatSettings.vatEffectiveDate);
 
     if (notVatRegisteredOrBeforeEffective) {
       const profit =
@@ -11505,10 +11533,6 @@ export class AmazonService {
     };
 
     try {
-      const fbaUkVatSplitByProductId = new Map<
-        string,
-        { rawCoreMag: number; rawAddonMag: number; rawTaxMag: number } | null
-      >();
       const mappedRows = items.map((it) => {
       const productRaw = (it as any).product ?? null;
       const product = productRaw as {
@@ -11874,164 +11898,14 @@ export class AmazonService {
         listOrdersVatSettings,
         orderDateForVat,
       );
-      const feeVatRatePct = listOrdersVatSettings?.vatRatePct ?? 20;
-      const grossUpSignedFeeExVat = (exSigned: number): number => {
-        if (!Number.isFinite(exSigned) || exSigned === 0) return exSigned;
-        const incMag = amountInclVatFromEx(Math.abs(exSigned), feeVatRatePct);
-        return exSigned < 0 ? -incMag : incMag;
-      };
-      const grossUpNullable = (x: number | null): number | null => {
-        if (x == null || !Number.isFinite(x)) return x;
-        if (x === 0) return 0;
-        return grossUpSignedFeeExVat(x);
-      };
-      let displayRef = referralFeeTotal;
-      let displayFba = fbaFeeTotal;
-      let displayDig = digitalServiceFeeTotal;
-      let displayFeesTotal = finalFeesForDisplay;
-      let displayAmazonFeesVat: number | null = null;
-      // Seller Central–style inc-VAT display for non–VAT-registered orgs (and pre-registration dates).
-      // **FBA** (and headline total from components): apply UK rules for `finances` too — Finances stores ex-VAT FBA
-      // while SC shows inc-VAT. **Referral / digital**: only gross up ex→inc for `estimate` / `estimate_sold`
-      // (Product Fees); settled Finances referral already reflects SC-style commission + fee VAT — do not ×1.2 again.
-      if (showFeesIncVat) {
-        // As of our Finances parsing, stored `settled*` components already match Seller Central-style VAT-inclusive
-        // magnitudes (CommissionTax / FulfillmentFeeTax included in the bucket). Do NOT gross-up again.
-        if (feesSource === 'finances') {
-          displayRef = referralFeeTotal;
-          displayFba = fbaFeeTotal;
-          displayDig = digitalServiceFeeTotal;
-          displayFeesTotal = finalFeesForDisplay;
-          displayAmazonFeesVat = null;
-        } else {
-        const grossUpReferralAndDigitalForDisplay =
-          feesSource === 'estimate' || feesSource === 'estimate_sold';
-        const pid = String((it as any).productId ?? '');
-        const rawFeeJson = product?.feeEstimateRawJson;
-        if (pid && !fbaUkVatSplitByProductId.has(pid)) {
-          fbaUkVatSplitByProductId.set(
-            pid,
-            this.parseProductFeesFbaUkVatSplitMags(rawFeeJson),
-          );
-        }
-        const fbaSplit = pid ? fbaUkVatSplitByProductId.get(pid) ?? null : null;
-        // UK FBA inc-VAT display (core vs fuel vs Product Fees tax line).
-        if (
-          fbaFeeTotal != null &&
-          Number.isFinite(fbaFeeTotal) &&
-          fbaSplit &&
-          Math.abs(fbaFeeTotal) > 1e-6
-        ) {
-          const mag = Math.abs(fbaFeeTotal);
-          const rc = fbaSplit.rawCoreMag;
-          const ra = fbaSplit.rawAddonMag;
-          const rt = fbaSplit.rawTaxMag;
-          const rawNoTax = rc + ra;
-          const rawFull = rc + ra + rt;
-          const eps = Math.max(0.02 * Math.max(mag, rawFull, rawNoTax), 0.01);
-          const close = (a: number, b: number) =>
-            b > 1e-9 && Math.abs(a - b) <= Math.max(eps, 0.02 * b);
-          /** Only treat DB magnitude as all-in when it actually carries ~VAT+core+add-ons, not a false `close` to a noisy rawFull. */
-          const storedLineLooksTaxInclusive =
-            rt > 1e-6 &&
-            rawFull > 1e-9 &&
-            close(mag, rawFull) &&
-            mag + eps >= rawNoTax + rt * 0.72;
-          let incMag: number;
-          if (rawNoTax < 1e-9) {
-            incMag = amountInclVatFromEx(mag, feeVatRatePct);
-          } else if (rt < 1e-6) {
-            const coreFrac = rc / rawNoTax;
-            const addonFrac = ra / rawNoTax;
-            incMag = amountInclVatFromEx(mag * coreFrac, feeVatRatePct) + mag * addonFrac;
-          } else if (storedLineLooksTaxInclusive) {
-            // Line total already matches Product Fees tree including FulfillmentFeeTax (all-in).
-            incMag = mag;
-          } else if (close(mag, rawNoTax) || mag < rawFull - eps) {
-            // Common: DB line is core+add-ons ex-VAT only while API lists VAT separately — do not shrink the VAT base.
-            const coreFrac = rc / rawNoTax;
-            const addonFrac = ra / rawNoTax;
-            incMag = amountInclVatFromEx(mag * coreFrac, feeVatRatePct) + mag * addonFrac;
-          } else {
-            // Fallback: same VAT-on-core split (avoids double-counting API tax + computed VAT).
-            const coreFrac = rc / rawNoTax;
-            const addonFrac = ra / rawNoTax;
-            incMag = amountInclVatFromEx(mag * coreFrac, feeVatRatePct) + mag * addonFrac;
-          }
-          const rounded = Math.round(incMag * 100) / 100;
-          displayFba = fbaFeeTotal <= 0 ? -rounded : rounded;
-        } else {
-          displayFba = grossUpNullable(fbaFeeTotal);
-        }
-
-        if (grossUpReferralAndDigitalForDisplay) {
-          displayRef = grossUpNullable(referralFeeTotal);
-          displayDig = grossUpNullable(digitalServiceFeeTotal);
-        } else {
-          displayRef = referralFeeTotal;
-          displayDig = digitalServiceFeeTotal;
-        }
-
-        const sumIncComponents =
-          (displayRef ?? 0) + (displayFba ?? 0) + (displayDig ?? 0);
-        const hadAnyExVatComponent =
-          referralFeeTotal != null ||
-          fbaFeeTotal != null ||
-          digitalServiceFeeTotal != null;
-        if (hadAnyExVatComponent && Math.abs(sumIncComponents) > 1e-6) {
-          displayFeesTotal = Math.round(sumIncComponents * 100) / 100;
-        } else {
-          displayFeesTotal = grossUpSignedFeeExVat(finalFeesForDisplay);
-        }
-
-        const refExMag = referralFeeTotal != null ? Math.abs(referralFeeTotal) : 0;
-        const digExMag = digitalServiceFeeTotal != null ? Math.abs(digitalServiceFeeTotal) : 0;
-        const fbaExMag = fbaFeeTotal != null ? Math.abs(fbaFeeTotal) : 0;
-        const rc = fbaSplit?.rawCoreMag ?? 0;
-        const ra = fbaSplit?.rawAddonMag ?? 0;
-        const rt = fbaSplit?.rawTaxMag ?? 0;
-        const rawNoTax = rc + ra;
-        const rawFull = rc + ra + rt;
-        const epsV =
-          fbaExMag > 1e-6
-            ? Math.max(0.02 * Math.max(fbaExMag, rawFull, rawNoTax), 0.01)
-            : 0;
-        const closeV = (a: number, b: number) =>
-          b > 1e-9 && Math.abs(a - b) <= Math.max(epsV, 0.02 * b);
-        let fbaVatForDisplay = 0;
-        if (fbaExMag > 1e-6 && fbaSplit && rawNoTax > 1e-9) {
-          if (rt < 1e-6) {
-            const coreFrac = rc / rawNoTax;
-            fbaVatForDisplay = vatAmountFromEx(fbaExMag * coreFrac, feeVatRatePct);
-          } else if (
-            rt > 1e-6 &&
-            rawFull > 1e-9 &&
-            closeV(fbaExMag, rawFull) &&
-            fbaExMag + epsV >= rawNoTax + rt * 0.72
-          ) {
-            fbaVatForDisplay = fbaExMag * (rt / rawFull);
-          } else if (closeV(fbaExMag, rawNoTax) || fbaExMag < rawFull - epsV) {
-            const coreFrac = rc / rawNoTax;
-            fbaVatForDisplay = vatAmountFromEx(fbaExMag * coreFrac, feeVatRatePct);
-          } else {
-            const coreFrac = rc / rawNoTax;
-            fbaVatForDisplay = vatAmountFromEx(fbaExMag * coreFrac, feeVatRatePct);
-          }
-        } else if (fbaExMag > 1e-6) {
-          fbaVatForDisplay = vatAmountFromEx(fbaExMag, feeVatRatePct);
-        }
-        const vatSum =
-          (grossUpReferralAndDigitalForDisplay && refExMag > 1e-6
-            ? vatAmountFromEx(refExMag, feeVatRatePct)
-            : 0) +
-          (grossUpReferralAndDigitalForDisplay && digExMag > 1e-6
-            ? vatAmountFromEx(digExMag, feeVatRatePct)
-            : 0) +
-          (fbaVatForDisplay > 1e-6 ? fbaVatForDisplay : 0);
-        displayAmazonFeesVat =
-          vatSum > 1e-6 ? Math.round(vatSum * 100) / 100 : null;
-        }
-      }
+      // Order lines are already Seller Central **all-in** for NON_VAT (Finances tax lines;
+      // ScStyle estimates; estimate_sold from settled). Do not ×1.2 again — that was £9.21→£11.05.
+      // Products stay ex-VAT; stock-cost / deal-check use composeDealCheckFees({ includeFeeVat }).
+      const displayRef = referralFeeTotal;
+      const displayFba = fbaFeeTotal;
+      const displayDig = digitalServiceFeeTotal;
+      const displayFeesTotal = finalFeesForDisplay;
+      const displayAmazonFeesVat: number | null = null;
       const cogsTotal = it.cogsTotal != null ? safeNum(it.cogsTotal) : null;
       const profitFeesBasis = showFeesIncVat ? displayFeesTotal : finalFeesForDisplay;
       // Profit = revenue - tax - COGS + fees (fees are negative, so + fees subtracts the cost)
@@ -15614,17 +15488,16 @@ try {
                     params,
                   )) as any);
             const breakdown = this.parseFeesEstimateBreakdown(res);
+            const composedEx = composeDealCheckFees({
+              referralFee: breakdown.referralFee,
+              fbaFee: breakdown.fbaFee,
+              digitalServiceFee: breakdown.digitalServiceFee,
+              totalFromApi: breakdown.total,
+              applyDigitalServiceFallback: credentials.region === 'eu',
+              includeFeeVat: false,
+            });
             const hasValidTotal =
-              breakdown.total != null && Number.isFinite(breakdown.total);
-            const ref = breakdown.referralFee ?? 0;
-            const fba = breakdown.fbaFee ?? 0;
-            const digitalFromApi = breakdown.digitalServiceFee ?? 0;
-            const digitalToSave =
-              digitalFromApi > 0
-                ? digitalFromApi
-                : credentials.region === 'eu' && (ref !== 0 || fba !== 0)
-                  ? Math.round((ref + fba) * 0.02 * 100) / 100
-                  : undefined;
+              composedEx != null && composedEx.feesTotal > 1e-9;
             const feeResult =
               (res as any)?.payload?.FeesEstimateResult ??
               (res as any)?.FeesEstimateResult;
@@ -15666,16 +15539,20 @@ try {
                       currentListedPriceUpdatedAt: now,
                     } as any)
                   : {}),
-                ...(hasValidTotal
+                ...(hasValidTotal && composedEx
                   ? {
-                      estimatedAmazonFeePerUnit: breakdown.total,
+                      // Persist ex-VAT including DSF fallback (TotalFeesEstimate often omits DSF).
+                      estimatedAmazonFeePerUnit: composedEx.feesTotal,
                       estimatedReferralFeePerUnit:
-                        breakdown.referralFee ?? undefined,
-                      estimatedFbaFeePerUnit: breakdown.fbaFee ?? undefined,
+                        composedEx.referralFee > 0
+                          ? composedEx.referralFee
+                          : undefined,
+                      estimatedFbaFeePerUnit:
+                        composedEx.fbaFee > 0 ? composedEx.fbaFee : undefined,
                       estimatedDigitalServiceFeePerUnit:
-                        digitalToSave ??
-                        breakdown.digitalServiceFee ??
-                        undefined,
+                        composedEx.digitalServiceFee > 0
+                          ? composedEx.digitalServiceFee
+                          : undefined,
                       estimatedAmazonFeeUpdatedAt: new Date(),
                     }
                   : {}),
@@ -15879,18 +15756,16 @@ try {
               params,
             )) as any);
         const breakdown = this.parseFeesEstimateBreakdown(res);
-        // Fees from API are typically negative; accept any finite total so we persist the breakdown.
-        const hasValidTotal = breakdown.total != null && Number.isFinite(breakdown.total);
-        // UK fallback: if API doesn't return digital service fee, use 2% of (referral + FBA) for EU/UK
-        const ref = breakdown.referralFee ?? 0;
-        const fba = breakdown.fbaFee ?? 0;
-        const digitalFromApi = breakdown.digitalServiceFee ?? 0;
-        const digitalToSave =
-          digitalFromApi > 0
-            ? digitalFromApi
-            : credentials.region === 'eu' && (ref !== 0 || fba !== 0)
-              ? Math.round((ref + fba) * 0.02 * 100) / 100
-              : undefined;
+        const composedEx = composeDealCheckFees({
+          referralFee: breakdown.referralFee,
+          fbaFee: breakdown.fbaFee,
+          digitalServiceFee: breakdown.digitalServiceFee,
+          totalFromApi: breakdown.total,
+          applyDigitalServiceFallback: credentials.region === 'eu',
+          includeFeeVat: false,
+        });
+        const hasValidTotal =
+          composedEx != null && composedEx.feesTotal > 1e-9;
         // Always persist the price we used for the fee estimate so current_listed_price is never left null.
         const feeResult = (res as any)?.payload?.FeesEstimateResult ?? (res as any)?.FeesEstimateResult;
         const priceInFeeRes = feeResult?.FeesEstimateIdentifier?.PriceToEstimateFees?.ListingPrice
@@ -15917,12 +15792,17 @@ try {
           data: {
             feeEstimateRawJson: res ?? undefined,
             ...(persistPrice ? ({ currentListedPrice: listingPriceToPersist, currentListedPriceUpdatedAt: now } as any) : {}),
-            ...(hasValidTotal
+            ...(hasValidTotal && composedEx
               ? {
-                  estimatedAmazonFeePerUnit: breakdown.total,
-                  estimatedReferralFeePerUnit: breakdown.referralFee ?? undefined,
-                  estimatedFbaFeePerUnit: breakdown.fbaFee ?? undefined,
-                  estimatedDigitalServiceFeePerUnit: digitalToSave ?? breakdown.digitalServiceFee ?? undefined,
+                  estimatedAmazonFeePerUnit: composedEx.feesTotal,
+                  estimatedReferralFeePerUnit:
+                    composedEx.referralFee > 0 ? composedEx.referralFee : undefined,
+                  estimatedFbaFeePerUnit:
+                    composedEx.fbaFee > 0 ? composedEx.fbaFee : undefined,
+                  estimatedDigitalServiceFeePerUnit:
+                    composedEx.digitalServiceFee > 0
+                      ? composedEx.digitalServiceFee
+                      : undefined,
                   estimatedAmazonFeeUpdatedAt: new Date(),
                 }
               : {}),
@@ -16796,6 +16676,7 @@ try {
     opts?: { amazonOrderId?: string },
   ) {
     const credentials = await this.getAmazonCredentialsForUser(userId);
+    const vatSettings = await this.getVatSettingsForUser(userId);
 
     const nowSafe = new Date(Date.now() - 5 * 60 * 1000);
     const startDate = new Date(nowSafe.getTime() - days * 24 * 60 * 60 * 1000);
@@ -17324,7 +17205,7 @@ try {
           if (preserved > 0) preserved = -Math.abs(preserved);
           itemFees = preserved;
         } else if (itemFees === 0 && !usedSameAsinSettled) {
-          const fromProd = this.orderItemFeeEstimateFromPreSaleProduct(
+          const fromProd = this.orderItemFeeEstimateScStyleFromProduct(
             itemProduct as {
               estimatedReferralFeePerUnit?: unknown;
               estimatedFbaFeePerUnit?: unknown;
@@ -17333,6 +17214,8 @@ try {
               feeEstimateRawJson?: unknown;
             },
             quantityOrdered,
+            ord.orderDate,
+            vatSettings,
           );
           if (fromProd != null) {
             itemFees = fromProd.itemFees;
@@ -17350,9 +17233,11 @@ try {
                 feeEstimateRawJson: true,
               },
             });
-            const fromDb = this.orderItemFeeEstimateFromPreSaleProduct(
+            const fromDb = this.orderItemFeeEstimateScStyleFromProduct(
               productWithEst,
               quantityOrdered,
+              ord.orderDate,
+              vatSettings,
             );
             if (fromDb != null) {
               itemFees = fromDb.itemFees;

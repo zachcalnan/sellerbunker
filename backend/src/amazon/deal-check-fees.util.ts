@@ -1,8 +1,12 @@
 /**
- * Deal-check fee economics from Product Fees (getMyFeesEstimate) breakdown.
- * SP-API amounts are ex-VAT; SellerAmp-style UK RA P&L often needs:
- * - EU Digital Services Fee fallback (~2% of referral+FBA when API omits it)
- * - UK-style VAT on Amazon fees for non–VAT-registered sellers
+ * Shared Product Fees economics (getMyFeesEstimate) → stored / display totals.
+ *
+ * Convention:
+ * - SP-API FeeDetail / TotalFeesEstimate are **ex-VAT** (UK TaxAmount is usually absent).
+ * - Digital Services Fee is often omitted → EU/UK 2% fallback on referral+FBA.
+ * - `products.estimated_*` columns store **ex-VAT** (optional DSF included in total).
+ * - Non–VAT-registered all-in (Seller Central payment style) = compose with `includeFeeVat: true`.
+ * - Order-line estimates for NON_VAT are persisted all-in (ScStyle); do not ×1.2 again on read.
  */
 
 import { amountInclVatFromEx } from '../common/vat.util';

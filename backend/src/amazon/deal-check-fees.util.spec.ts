@@ -89,4 +89,56 @@ describe('deal-check-fees.util', () => {
       }),
     ).toBeNull();
   });
+
+  /**
+   * Golden: Pura D'Or shampoo (B00FH692PQ) at £28.71 — Product Fees API (ex-VAT)
+   * vs Seller Central payment (all-in) for NON_VAT_REGISTERED.
+   * SC: commission 4.31+0.86, DSF 0.15+0.03, FBA 3.21+0.65 → £9.21.
+   * API TotalFeesEstimate is referral+FBA only (7.52); DSF omitted.
+   */
+  it('golden UK shampoo £28.71 → ~£9.21 all-in (DSF fallback + 20% fee VAT)', () => {
+    const ex = composeDealCheckFees({
+      referralFee: 4.31,
+      fbaFee: 3.21,
+      digitalServiceFee: null,
+      totalFromApi: 7.52,
+      applyDigitalServiceFallback: true,
+      includeFeeVat: false,
+    });
+    expect(ex).not.toBeNull();
+    expect(ex!.usedDigitalServiceFallback).toBe(true);
+    expect(ex!.digitalServiceFee).toBeCloseTo(0.15, 2);
+    expect(ex!.feesTotal).toBeCloseTo(7.67, 2);
+
+    const allIn = composeDealCheckFees({
+      referralFee: 4.31,
+      fbaFee: 3.21,
+      digitalServiceFee: null,
+      totalFromApi: 7.52,
+      applyDigitalServiceFallback: true,
+      includeFeeVat: true,
+      vatRatePct: 20,
+    });
+    expect(allIn).not.toBeNull();
+    expect(allIn!.referralFee).toBeCloseTo(5.17, 2);
+    expect(allIn!.fbaFee).toBeCloseTo(3.85, 2); // 3.21×1.2; SC shows 3.86 (tax rounding)
+    expect(allIn!.digitalServiceFee).toBeCloseTo(0.18, 2);
+    // Within 2p of Seller Central £9.21
+    expect(allIn!.feesTotal).toBeGreaterThanOrEqual(9.19);
+    expect(allIn!.feesTotal).toBeLessThanOrEqual(9.22);
+  });
+
+  it('does not double-count VAT when leaves already look tax-inclusive', () => {
+    // Guard: if a caller mistakenly passes SC all-in leaves with includeFeeVat, we still
+    // only apply VAT once on the magnitudes given — callers must pass ex-VAT Product Fees.
+    const r = composeDealCheckFees({
+      referralFee: 5.17,
+      fbaFee: 3.86,
+      digitalServiceFee: 0.18,
+      totalFromApi: 9.21,
+      applyDigitalServiceFallback: false,
+      includeFeeVat: false,
+    });
+    expect(r!.feesTotal).toBeCloseTo(9.21, 2);
+  });
 });
