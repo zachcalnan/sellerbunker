@@ -34,6 +34,7 @@ import {
   resolvePurchaseSheetFinalStatusFormat,
   resolvePurchaseSheetSentStatusFormat,
   sheetUnitCostToCogs,
+  stageUnitProfit,
   sumSheetAwareStockCostPipeline,
 } from './stock-cost-sheet.util';
 
@@ -1442,5 +1443,96 @@ describe('stock-cost-sheet.util', () => {
     expect(tot.stockForPrepQty).toBe(0);
     expect(tot.stockForPrepCost).toBe(0);
     expect(tot.availableStockCost + tot.stockSentCost).toBe(15000);
+  });
+
+  describe('stageUnitProfit / missing fees', () => {
+    it('returns null when fee estimate is missing (does not treat as £0)', () => {
+      expect(stageUnitProfit(20, 5, null)).toBeNull();
+      expect(stageUnitProfit(20, 5, undefined)).toBeNull();
+      expect(stageUnitProfit(20, 5, 0)).toBeNull();
+      expect(stageUnitProfit(20, 5, NaN)).toBeNull();
+    });
+
+    it('subtracts positive fee estimates', () => {
+      expect(stageUnitProfit(20, 5, 3)).toBe(12);
+    });
+
+    it('excludes available/sent units from profit when fee is missing', () => {
+      const tot = sumSheetAwareStockCostPipeline({
+        skuRows: [
+          {
+            asin: 'B0FEE',
+            availableQty: 4,
+            inboundQty: 2,
+            unitCost: 5,
+            listedPrice: 20,
+            feePerUnit: null,
+          },
+        ],
+        purchasedByAsin: new Map(),
+        arrivedByAsin: new Map(),
+      });
+      expect(tot.availableStockQty).toBe(4);
+      expect(tot.availableStockCost).toBe(20);
+      expect(tot.stockSentQty).toBe(2);
+      expect(tot.stockSentCost).toBe(10);
+      expect(tot.availableStockProfit).toBe(0);
+      expect(tot.stockSentProfit).toBe(0);
+      expect(tot.totalProfit).toBe(0);
+    });
+
+    it('includes available/sent profit only when fee estimate exists', () => {
+      const tot = sumSheetAwareStockCostPipeline({
+        skuRows: [
+          {
+            asin: 'B0FEE',
+            availableQty: 4,
+            inboundQty: 2,
+            unitCost: 5,
+            listedPrice: 20,
+            feePerUnit: 3,
+          },
+        ],
+        purchasedByAsin: new Map(),
+        arrivedByAsin: new Map(),
+      });
+      // unit profit = 20 - 5 - 3 = 12; 4×12 + 2×12 = 72
+      expect(tot.availableStockProfit).toBe(48);
+      expect(tot.stockSentProfit).toBe(24);
+      expect(tot.totalProfit).toBe(72);
+    });
+
+    it('excludes purchased/prep profit when fee is missing', () => {
+      const tot = sumSheetAwareStockCostPipeline({
+        skuRows: [],
+        purchasedByAsin: new Map([
+          [
+            'B0BUY',
+            { qty: 10, cost: 40, unitCostWeight: 40, unitCostQty: 10 },
+          ],
+        ]),
+        arrivedByAsin: new Map([
+          [
+            'B0PREP',
+            { qty: 5, cost: 25, unitCostWeight: 25, unitCostQty: 5 },
+          ],
+        ]),
+        saleByAsin: new Map([
+          [
+            'B0BUY',
+            { hypothetical: 15, listed: 14, feePerUnit: null },
+          ],
+          [
+            'B0PREP',
+            { hypothetical: 18, listed: 17, feePerUnit: null },
+          ],
+        ]),
+      });
+      expect(tot.stockPurchasedQty).toBe(10);
+      expect(tot.stockForPrepQty).toBe(5);
+      expect(tot.stockPurchasedProfit).toBe(0);
+      expect(tot.stockForPrepProfit).toBe(0);
+      expect(tot.totalProfit).toBe(0);
+    });
   });
 });

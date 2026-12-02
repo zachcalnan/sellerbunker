@@ -133,12 +133,17 @@ const PRISMA_RETURNED_AMAZON_ORDER_STATUSES: string[] = [
 ];
 
 /** Dashboard stock-cost tiles: serve last-good Redis snapshot; soft-revalidate. */
-const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v2';
+const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v3';
 const STOCK_COST_RESPONSE_HARD_TTL_SEC = 30 * 60;
 const STOCK_COST_RESPONSE_SOFT_TTL_MS = 45 * 1000;
 const STOCK_COST_RESPONSE_REFRESH_LOCK_PREFIX =
   'stock-cost:dashboard-response-lock:v1';
 const STOCK_COST_RESPONSE_REFRESH_LOCK_SEC = 120;
+/** Background Product Fees backfill for pipeline SKUs missing estimates. */
+const STOCK_COST_FEE_BACKFILL_LOCK_PREFIX = 'stock-cost:fee-backfill-lock:v1';
+const STOCK_COST_FEE_BACKFILL_LOCK_SEC = 30 * 60;
+/** Cap SP-API fee calls per pipeline compute so dashboard SWR stays snappy. */
+const STOCK_COST_FEE_BACKFILL_BATCH_MAX = 40;
 
 type OrderSalesExclusionKind = 'cancelled' | 'returned' | 'unfulfillable';
 
@@ -3966,6 +3971,89 @@ export class AmazonService {
     return `${STOCK_COST_RESPONSE_REFRESH_LOCK_PREFIX}:${orgId}:${marketplaceId?.trim() || 'all'}`;
   }
 
+  private stockCostFeeBackfillLockKey(orgId: string): string {
+    return `${STOCK_COST_FEE_BACKFILL_LOCK_PREFIX}:${orgId}`;
+  }
+
+  /**
+   * Non-blocking: refresh Product Fees for pipeline SKUs missing estimates,
+   * then invalidate the stock-cost dashboard cache so the next SWR pass picks
+   * up real fees. Rate-limited via Redis lock + bounded batch.
+   */
+  private scheduleStockCostPipelineFeeBackfill(
+    orgId: string,
+    marketplaceId: string | undefined,
+    productIds: string[],
+  ): void {
+    if (productIds.length === 0) return;
+    void this.runStockCostPipelineFeeBackfill(
+      orgId,
+      marketplaceId,
+      productIds,
+    ).catch((e) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Stock-cost pipeline fee backfill failed (orgId=${orgId}): ${msg}`,
+      );
+    });
+  }
+
+  private async runStockCostPipelineFeeBackfill(
+    orgId: string,
+    marketplaceId: string | undefined,
+    productIds: string[],
+  ): Promise<void> {
+    const lockKey = this.stockCostFeeBackfillLockKey(orgId);
+    let locked = false;
+    try {
+      locked = await this.redis.setIfNotExistsWithExpiry(
+        lockKey,
+        '1',
+        STOCK_COST_FEE_BACKFILL_LOCK_SEC,
+      );
+    } catch {
+      locked = true;
+    }
+    if (!locked) return;
+
+    const batch = [...new Set(productIds)].slice(
+      0,
+      STOCK_COST_FEE_BACKFILL_BATCH_MAX,
+    );
+    let updated = 0;
+    try {
+      this.logger.log(
+        `[stock-cost fee backfill] orgId=${orgId} productIds=${batch.length}`,
+      );
+      const result = await this.refreshFeeEstimatesForOrg(orgId, {
+        productIds: batch,
+      });
+      updated = result.updatedCount ?? 0;
+      this.logger.log(
+        `[stock-cost fee backfill] done orgId=${orgId} updated=${updated} errors=${result.errorCount ?? 0}`,
+      );
+      if (updated > 0) {
+        try {
+          await this.stockCostSheetRead.invalidatePipelineCache();
+        } catch {
+          // ignore
+        }
+        // Force a fresh compute so the next dashboard hit sees fee-aware profit.
+        this.scheduleStockCostPipelineRefresh(orgId, marketplaceId);
+      }
+    } finally {
+      // Keep lock on success (TTL) to avoid Fees API hammering; release early
+      // on zero updates so the next pipeline compute can retry sooner.
+      if (updated <= 0) {
+        try {
+          await this.redis.del(lockKey);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   /**
    * Dashboard: cumulative stock COGS by exclusive pipeline stage.
    * Serves last-good Redis snapshot immediately (SWR); sheet sync + recompute
@@ -4423,6 +4511,8 @@ export class AmazonService {
       estimatedAmazonFeePerUnit: unknown;
       estimatedReferralFeePerUnit: unknown;
       estimatedFbaFeePerUnit: unknown;
+      estimatedDigitalServiceFeePerUnit: unknown;
+      estimatedAmazonFeeUpdatedAt: Date | null;
       updatedAt: Date;
       inventory: {
         availableQty: number;
@@ -4497,6 +4587,8 @@ export class AmazonService {
         estimatedAmazonFeePerUnit: true,
         estimatedReferralFeePerUnit: true,
         estimatedFbaFeePerUnit: true,
+        estimatedDigitalServiceFeePerUnit: true,
+        estimatedAmazonFeeUpdatedAt: true,
         updatedAt: true,
         inventory: {
           select: {
@@ -4624,7 +4716,11 @@ export class AmazonService {
         product.estimatedFbaFeePerUnit != null
           ? Math.abs(toNum(product.estimatedFbaFeePerUnit))
           : 0;
-      const parts = ref + fba;
+      const dsf =
+        product.estimatedDigitalServiceFeePerUnit != null
+          ? Math.abs(toNum(product.estimatedDigitalServiceFeePerUnit))
+          : 0;
+      const parts = ref + fba + dsf;
       return parts > 0 ? parts : null;
     };
 
@@ -4632,6 +4728,10 @@ export class AmazonService {
       string,
       { hypothetical: number | null; listed: number | null; feePerUnit: number | null }
     >();
+
+    /** Products contributing Amazon-held qty but missing fee estimates. */
+    const missingFeeProductIds = new Set<string>();
+    const productIdByAsin = new Map<string, string>();
 
     const skuRows: {
       sku: string;
@@ -4679,6 +4779,16 @@ export class AmazonService {
           listed: listed > 0 ? listed : prev?.listed && prev.listed > 0 ? prev.listed : null,
           feePerUnit: feePerUnit ?? prev?.feePerUnit ?? null,
         });
+        if (!productIdByAsin.has(asinKey)) {
+          productIdByAsin.set(asinKey, product.id);
+        }
+      }
+      if (
+        feePerUnit == null &&
+        (availableQty > 0 || inboundQty > 0) &&
+        product.id
+      ) {
+        missingFeeProductIds.add(product.id);
       }
       skuRows.push({
         sku,
@@ -4751,6 +4861,24 @@ export class AmazonService {
       sheetSentByAsin: sheet.sheetSentByAsin,
       saleByAsin,
     });
+
+    // Pre-Amazon stages (purchased / prep) also need fee estimates for profit.
+    for (const map of [sheet.purchasedByAsin, sheet.arrivedByAsin]) {
+      for (const [asin, agg] of map) {
+        if (!(agg.qty > 0)) continue;
+        const sale = saleByAsin.get(asin);
+        if (sale?.feePerUnit != null && sale.feePerUnit > 0) continue;
+        const productId = productIdByAsin.get(asin);
+        if (productId) missingFeeProductIds.add(productId);
+      }
+    }
+    if (missingFeeProductIds.size > 0) {
+      this.scheduleStockCostPipelineFeeBackfill(
+        orgId,
+        marketplaceId,
+        [...missingFeeProductIds],
+      );
+    }
 
     // Optional DB fallback when sheets are unavailable (keeps widget usable).
     let stockPurchasedQty = sheetTotals.stockPurchasedQty;
@@ -15102,6 +15230,11 @@ try {
       onProgress?: (progress: { processed: number; total: number }) => void | Promise<void>;
       /** When set, only process this many products with highest total quantity in stock (for initial sync quick pass). */
       topByQuantityInStock?: number;
+      /**
+       * When set, only refresh these product IDs (e.g. stock-cost pipeline
+       * SKUs missing fee estimates). Bounded by caller; skips catalog crawl.
+       */
+      productIds?: string[];
     },
   ): Promise<{
     skipped?: boolean;
@@ -15181,36 +15314,54 @@ try {
     let errorCount = 0;
     let totalProcessed = 0;
 
-    const topN = options?.topByQuantityInStock;
-    const isTopNPass = topN != null && topN > 0;
-    if (isTopNPass) {
-      const invRows = await this.prisma.inventory.findMany({
-        where: { userId: { in: userIds } },
-        orderBy: { totalQty: 'desc' },
-        take: topN * 2,
-        select: { productId: true },
-      });
-      const productIds = [...new Set(invRows.map((r) => r.productId))].slice(0, topN);
-      if (productIds.length === 0) {
-        this.logger.log(`[refreshFeeEstimatesForOrg] Top-${topN} pass: no inventory rows, skipping`);
-        return { updatedCount: 0, errorCount: 0, skippedCount: 0, total: 0, processed: 0 };
+    const runBoundedFeePass = async (
+      products: Array<{
+        id: string;
+        sku: string;
+        asin: string | null;
+        currentListedPrice: unknown;
+      }>,
+      opts: { delayMs: number; logLabel: string; max?: number },
+    ): Promise<{
+      updatedCount: number;
+      errorCount: number;
+      skippedCount: number;
+      total: number;
+      processed: number;
+    }> => {
+      if (products.length === 0) {
+        this.logger.log(
+          `[refreshFeeEstimatesForOrg] ${opts.logLabel}: no products, skipping`,
+        );
+        return {
+          updatedCount: 0,
+          errorCount: 0,
+          skippedCount: 0,
+          total: 0,
+          processed: 0,
+        };
       }
-      const products = await this.prisma.product.findMany({
-        where: { id: { in: productIds }, sku: { not: '' } },
-        select: { id: true, sku: true, asin: true, currentListedPrice: true },
-      });
-      this.logger.log(`[refreshFeeEstimatesForOrg] Top-${topN} pass: processing ${products.length} products only (initial sync); full fee sync runs in background`);
+      this.logger.log(
+        `[refreshFeeEstimatesForOrg] ${opts.logLabel}: processing ${products.length} products`,
+      );
       await options?.onProgress?.({ processed: 0, total: products.length });
       const currentListedPriceByProductId = new Map<string, number>();
       for (const p of products) {
         const raw = (p as any).currentListedPrice;
         if (raw != null) {
-          const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : Number(String(raw));
-          if (Number.isFinite(n) && n > 0) currentListedPriceByProductId.set(p.id, n);
+          const n =
+            typeof raw === 'number' && Number.isFinite(raw)
+              ? raw
+              : Number(String(raw));
+          if (Number.isFinite(n) && n > 0) {
+            currentListedPriceByProductId.set(p.id, n);
+          }
         }
       }
-      const toProcess = products.slice(0, topN);
-      const delayMsTop = 200;
+      const toProcess =
+        opts.max != null && opts.max > 0
+          ? products.slice(0, opts.max)
+          : products;
       let updatedCountTop = 0;
       let errorCountTop = 0;
       let processedTop = 0;
@@ -15227,15 +15378,22 @@ try {
                 ['summaries', 'offers', 'attributes'],
               );
               const parsed = this.parseListingsItemPrice(listingRes as any);
-              if (parsed != null && parsed > 0) currentListedPriceToSave = parsed;
+              if (parsed != null && parsed > 0) {
+                currentListedPriceToSave = parsed;
+              }
             } catch {
               // keep existing
             }
           }
           const soldPrice = getSoldPrice(product.id);
-          const storedListedPrice = currentListedPriceByProductId.get(product.id) ?? null;
+          const storedListedPrice =
+            currentListedPriceByProductId.get(product.id) ?? null;
+          // Prefer live/stored list price for pipeline estimates (not historical sold avg).
           const listingPriceAmount =
-            soldPrice ?? currentListedPriceToSave ?? storedListedPrice ?? defaultListingPrice;
+            currentListedPriceToSave ??
+            storedListedPrice ??
+            soldPrice ??
+            defaultListingPrice;
           const params = {
             marketplaceId,
             isAmazonFulfilled: true,
@@ -15243,11 +15401,21 @@ try {
             listingPriceCurrency: listingCurrency,
           };
           try {
-            const res = useAsin && product.asin
-              ? ((await this.spApiClient.getMyFeesEstimateForASIN(credentials, product.asin, params)) as any)
-              : ((await this.spApiClient.getMyFeesEstimateForSKU(credentials, product.sku, params)) as any);
+            const res =
+              useAsin && product.asin
+                ? ((await this.spApiClient.getMyFeesEstimateForASIN(
+                    credentials,
+                    product.asin,
+                    params,
+                  )) as any)
+                : ((await this.spApiClient.getMyFeesEstimateForSKU(
+                    credentials,
+                    product.sku,
+                    params,
+                  )) as any);
             const breakdown = this.parseFeesEstimateBreakdown(res);
-            const hasValidTotal = breakdown.total != null && Number.isFinite(breakdown.total);
+            const hasValidTotal =
+              breakdown.total != null && Number.isFinite(breakdown.total);
             const ref = breakdown.referralFee ?? 0;
             const fba = breakdown.fbaFee ?? 0;
             const digitalFromApi = breakdown.digitalServiceFee ?? 0;
@@ -15257,35 +15425,57 @@ try {
                 : credentials.region === 'eu' && (ref !== 0 || fba !== 0)
                   ? Math.round((ref + fba) * 0.02 * 100) / 100
                   : undefined;
-            const feeResult = (res as any)?.payload?.FeesEstimateResult ?? (res as any)?.FeesEstimateResult;
-            const priceInFeeRes = feeResult?.FeesEstimateIdentifier?.PriceToEstimateFees?.ListingPrice
-              ?? feeResult?.feesEstimateIdentifier?.priceToEstimateFees?.listingPrice;
-            const amountFromFeeRaw = priceInFeeRes?.Amount ?? priceInFeeRes?.amount;
-            const amountFromFee = typeof amountFromFeeRaw === 'number' && Number.isFinite(amountFromFeeRaw)
-              ? amountFromFeeRaw
-              : typeof amountFromFeeRaw === 'string'
-                ? parseFloat(amountFromFeeRaw)
-                : null;
+            const feeResult =
+              (res as any)?.payload?.FeesEstimateResult ??
+              (res as any)?.FeesEstimateResult;
+            const priceInFeeRes =
+              feeResult?.FeesEstimateIdentifier?.PriceToEstimateFees
+                ?.ListingPrice ??
+              feeResult?.feesEstimateIdentifier?.priceToEstimateFees
+                ?.listingPrice;
+            const amountFromFeeRaw =
+              priceInFeeRes?.Amount ?? priceInFeeRes?.amount;
+            const amountFromFee =
+              typeof amountFromFeeRaw === 'number' &&
+              Number.isFinite(amountFromFeeRaw)
+                ? amountFromFeeRaw
+                : typeof amountFromFeeRaw === 'string'
+                  ? parseFloat(amountFromFeeRaw)
+                  : null;
             const listingPriceToPersist =
-              currentListedPriceToSave
-              ?? (amountFromFee != null && !Number.isNaN(amountFromFee) && amountFromFee > 0 ? amountFromFee : null)
-              ?? currentListedPriceByProductId.get(product.id)
-              ?? listingPriceAmount;
-            const persistPrice = listingPriceToPersist !== defaultListingPrice
-              || currentListedPriceToSave != null
-              || currentListedPriceByProductId.has(product.id);
+              currentListedPriceToSave ??
+              (amountFromFee != null &&
+              !Number.isNaN(amountFromFee) &&
+              amountFromFee > 0
+                ? amountFromFee
+                : null) ??
+              currentListedPriceByProductId.get(product.id) ??
+              listingPriceAmount;
+            const persistPrice =
+              listingPriceToPersist !== defaultListingPrice ||
+              currentListedPriceToSave != null ||
+              currentListedPriceByProductId.has(product.id);
             const now = new Date();
             await this.prisma.product.update({
               where: { id: product.id },
               data: {
                 feeEstimateRawJson: res ?? undefined,
-                ...(persistPrice ? ({ currentListedPrice: listingPriceToPersist, currentListedPriceUpdatedAt: now } as any) : {}),
+                ...(persistPrice
+                  ? ({
+                      currentListedPrice: listingPriceToPersist,
+                      currentListedPriceUpdatedAt: now,
+                    } as any)
+                  : {}),
                 ...(hasValidTotal
                   ? {
                       estimatedAmazonFeePerUnit: breakdown.total,
-                      estimatedReferralFeePerUnit: breakdown.referralFee ?? undefined,
+                      estimatedReferralFeePerUnit:
+                        breakdown.referralFee ?? undefined,
                       estimatedFbaFeePerUnit: breakdown.fbaFee ?? undefined,
-                      estimatedDigitalServiceFeePerUnit: digitalToSave ?? breakdown.digitalServiceFee ?? undefined,
+                      estimatedDigitalServiceFeePerUnit:
+                        digitalToSave ??
+                        breakdown.digitalServiceFee ??
+                        undefined,
                       estimatedAmazonFeeUpdatedAt: new Date(),
                     }
                   : {}),
@@ -15297,8 +15487,10 @@ try {
           }
         };
         try {
-          await new Promise((r) => setTimeout(r, delayMsTop));
-          let ok = product.asin ? await callOnce(true) : await callOnce(false);
+          await new Promise((r) => setTimeout(r, opts.delayMs));
+          let ok = product.asin
+            ? await callOnce(true)
+            : await callOnce(false);
           if (!ok && product.asin) ok = await callOnce(false);
           if (ok) updatedCountTop += 1;
           else errorCountTop += 1;
@@ -15306,16 +15498,101 @@ try {
           errorCountTop += 1;
         }
         processedTop += 1;
-        await options?.onProgress?.({ processed: processedTop, total: toProcess.length });
+        await options?.onProgress?.({
+          processed: processedTop,
+          total: toProcess.length,
+        });
       }
-      this.logger.log(`[refreshFeeEstimatesForOrg] Top-${topN} pass done: updated=${updatedCountTop} errors=${errorCountTop}`);
+      this.logger.log(
+        `[refreshFeeEstimatesForOrg] ${opts.logLabel} done: updated=${updatedCountTop} errors=${errorCountTop}`,
+      );
       return {
         updatedCount: updatedCountTop,
         errorCount: errorCountTop,
-        skippedCount: Math.max(0, toProcess.length - updatedCountTop - errorCountTop),
+        skippedCount: Math.max(
+          0,
+          toProcess.length - updatedCountTop - errorCountTop,
+        ),
         total: toProcess.length,
         processed: toProcess.length,
       };
+    };
+
+    const explicitProductIds = (options?.productIds ?? [])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean);
+    if (explicitProductIds.length > 0) {
+      const products = await this.prisma.product.findMany({
+        where: {
+          id: { in: explicitProductIds },
+          userId: { in: userIds },
+          sku: { not: '' },
+        },
+        select: {
+          id: true,
+          sku: true,
+          asin: true,
+          currentListedPrice: true,
+          hypotheticalListPrice: true,
+        },
+      });
+      // Prefer hypothetical list price for unlisted / pre-Amazon pipeline units.
+      for (const p of products) {
+        const listed = Number((p as any).currentListedPrice);
+        const hypo = Number((p as any).hypotheticalListPrice);
+        if (
+          (!(Number.isFinite(listed) && listed > 0) || listed <= 0) &&
+          Number.isFinite(hypo) &&
+          hypo > 0
+        ) {
+          (p as any).currentListedPrice = hypo;
+        }
+      }
+      return runBoundedFeePass(products, {
+        delayMs: Math.min(delayMs, 500),
+        logLabel: `pipeline productIds=${explicitProductIds.length}`,
+      });
+    }
+
+    const topN = options?.topByQuantityInStock;
+    const isTopNPass = topN != null && topN > 0;
+    if (isTopNPass) {
+      const invRows = await this.prisma.inventory.findMany({
+        where: { userId: { in: userIds } },
+        orderBy: { totalQty: 'desc' },
+        take: topN * 2,
+        select: { productId: true },
+      });
+      const productIds = [...new Set(invRows.map((r) => r.productId))].slice(
+        0,
+        topN,
+      );
+      if (productIds.length === 0) {
+        this.logger.log(
+          `[refreshFeeEstimatesForOrg] Top-${topN} pass: no inventory rows, skipping`,
+        );
+        return {
+          updatedCount: 0,
+          errorCount: 0,
+          skippedCount: 0,
+          total: 0,
+          processed: 0,
+        };
+      }
+      const products = await this.prisma.product.findMany({
+        where: { id: { in: productIds }, sku: { not: '' } },
+        select: {
+          id: true,
+          sku: true,
+          asin: true,
+          currentListedPrice: true,
+        },
+      });
+      return runBoundedFeePass(products, {
+        delayMs: 200,
+        logLabel: `Top-${topN} pass (initial sync)`,
+        max: topN,
+      });
     }
 
     // Full pass: only when topByQuantityInStock was NOT set (e.g. fee-sync job or manual Refresh fees).

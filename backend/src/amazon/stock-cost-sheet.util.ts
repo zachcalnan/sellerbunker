@@ -1588,15 +1588,20 @@ export type SheetAwarePipelineResult = {
  * 2) Prep = Delivered=Yes & Home/Prep≠sent, clamped by held not already
  *    explained by sheet-sent rows: max(0, arrived − max(0, held − sheetSent))
  * 3) Purchased = Delivered ≠ Yes purchase-sheet rows
+ *
+ * Unit profit requires a positive fee estimate. Missing fees must not be
+ * treated as £0 (that overstates stage profit); exclude those units instead.
  */
-function stageUnitProfit(
+export function stageUnitProfit(
   salePrice: number | null | undefined,
   unitCost: number,
   feePerUnit: number | null | undefined,
 ): number | null {
   if (salePrice == null || !(salePrice > 0) || !(unitCost > 0)) return null;
-  const fee = feePerUnit != null && Number.isFinite(feePerUnit) && feePerUnit > 0 ? feePerUnit : 0;
-  return salePrice - unitCost - fee;
+  if (feePerUnit == null || !Number.isFinite(feePerUnit) || !(feePerUnit > 0)) {
+    return null;
+  }
+  return salePrice - unitCost - feePerUnit;
 }
 
 export function sumSheetAwareStockCostPipeline(opts: {
