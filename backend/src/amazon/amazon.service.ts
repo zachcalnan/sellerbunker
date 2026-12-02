@@ -4151,8 +4151,11 @@ export class AmazonService {
       };
     };
 
-    let body: typeof empty & {
+    type CarrierCostsBody = {
       enabled: boolean;
+      currency: 'GBP';
+      source: 'amazon_finances_inbound_transport';
+      sourceLabel: string;
       updatedAt: string | null;
       totalLastThreeMonths: number;
       months: Array<{
@@ -4163,6 +4166,8 @@ export class AmazonService {
       }>;
       byFeeType: Array<{ feeType: string; cost: number }>;
     };
+
+    let body: CarrierCostsBody;
     try {
       body = await Promise.race([
         refresh(),
