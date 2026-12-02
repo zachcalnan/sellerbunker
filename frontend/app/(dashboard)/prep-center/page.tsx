@@ -137,6 +137,13 @@ export default function PrepCenterPage() {
     return days.length ? Math.max(...days) : null;
   }, [data]);
 
+  const notArrivedUnits = useMemo(() => {
+    const lots = data?.lots ?? [];
+    return lots
+      .filter((r) => r.stage === "not_arrived")
+      .reduce((sum, r) => sum + Math.max(0, r.qtyExpected || 0), 0);
+  }, [data]);
+
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
@@ -188,7 +195,8 @@ export default function PrepCenterPage() {
         {error ? <p className="text-sm text-red-500">{error}</p> : null}
         {loading && !data ? <p className="text-sm text-[var(--muted-foreground)]">Loading…</p> : null}
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-4">
+          <Summary label="Units not arrived" value={data ? notArrivedUnits : "—"} />
           <Summary label="Units waiting at prep" value={data?.counts.unshippedUnits ?? "—"} />
           <Summary label="Lots waiting" value={data?.counts.unshippedLots ?? "—"} />
           <Summary label="Oldest item (days)" value={oldest ?? "—"} />
