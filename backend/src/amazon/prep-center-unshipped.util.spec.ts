@@ -113,7 +113,7 @@ describe('prep-center-unshipped', () => {
   it('marks inbound-only rows as not arrived and fully shipped rows as closed', () => {
     const values = [
       HEADER,
-      ['1/12/2026', 'WAIT', '', 'S', 'Eye', 'B0BX4PX242', 'JR-W8OR-9WCZ', '4', '', '', '', '', '', '', '', '', '', '', ''],
+      ['10/11/2026', 'WAIT', '', 'S', 'Eye', 'B0BX4PX242', 'JR-W8OR-9WCZ', '4', '', '', '', '', '', '', '', '', '', '', ''],
       ['1/11/2026', 'DONE', '', 'S', 'Widget', 'B000000001', 'SKU1', '3', '', '', '', '', '3', '10/11/2026', 'B1', 'ST', '3', '', ''],
     ];
     const rows = parsePrepInboundSheetRows(values);
@@ -138,6 +138,7 @@ describe('prep-center-unshipped', () => {
       qtyReceived: 0,
       qtyExpected: 4,
       qtyOnShipments: 0,
+      daysAtPrep: 21,
     });
     expect(result.lots.find((r) => r.orderReference === 'DONE')).toMatchObject({
       stage: 'closed',

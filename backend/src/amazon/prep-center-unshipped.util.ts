@@ -8,6 +8,7 @@ import { findPrepInboundHeaderRowIndex } from './prep-center-inbound-sheet.util'
 export type PrepInboundSheetRow = {
   sheetRow: number;
   inboundDate: string | null;
+  inboundDateIso: string | null;
   orderReference: string | null;
   supplier: string | null;
   productName: string | null;
@@ -259,6 +260,7 @@ export function parsePrepInboundSheetRows(values: string[][]): PrepInboundSheetR
     out.push({
       sheetRow: r + 1,
       inboundDate: inbound?.label ?? (cell(row, idx.date) || null),
+      inboundDateIso: inbound?.iso ?? null,
       orderReference,
       supplier: cell(row, idx.supplier) || null,
       productName,
@@ -403,8 +405,9 @@ export function allocatePrepUnshipped(opts: {
   const allLots: PrepLot[] = [];
   const pushLot = (lot: PrepInboundSheetRow, received: number, allocated: number, matched: string[]) => {
     const qtyUnshipped = Math.max(0, received - allocated);
-    const days =
-      lot.dateReceivedIso != null ? daysBetweenIso(lot.dateReceivedIso, today) : null;
+    const waitingFrom =
+      lot.dateReceivedIso ?? (!lot.checkedIn || received <= 0 ? lot.inboundDateIso : null);
+    const days = waitingFrom != null ? daysBetweenIso(waitingFrom, today) : null;
     const stage: PrepLotStage = !lot.checkedIn || received <= 0
       ? 'not_arrived'
       : qtyUnshipped <= 0

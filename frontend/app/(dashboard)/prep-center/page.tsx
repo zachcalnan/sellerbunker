@@ -59,7 +59,9 @@ const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
 function rowTone(row: LotRow): string {
   if (row.stage === "closed") return "text-[var(--muted-foreground)]";
-  if (row.stage === "not_arrived") return "";
+  if (row.stage === "not_arrived") {
+    return row.daysAtPrep != null && row.daysAtPrep > 14 ? "bg-red-500/10" : "";
+  }
   if (row.daysAtPrep == null) return "";
   if (row.daysAtPrep > 14) return "bg-red-500/10";
   if (row.daysAtPrep > 7) return "bg-amber-500/10";
@@ -237,7 +239,9 @@ export default function PrepCenterPage() {
                   <td className="px-3 py-2">
                     {r.stage === "closed" ? "Closed" : r.stage === "not_arrived" ? "Not arrived" : "At prep"}
                   </td>
-                  <td className="px-3 py-2 tabular-nums">{r.stage === "at_prep" ? (r.daysAtPrep ?? "—") : "—"}</td>
+                  <td className="px-3 py-2 tabular-nums">
+                    {r.stage === "closed" ? "—" : (r.daysAtPrep ?? "—")}
+                  </td>
                   <td className="px-3 py-2">{r.location || "—"}</td>
                 </tr>
               ))}
