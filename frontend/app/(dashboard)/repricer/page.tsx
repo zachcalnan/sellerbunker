@@ -2124,7 +2124,9 @@ export default function RepricerPage() {
                   </h2>
                   <p className="mt-1 text-sm text-[var(--muted-foreground)]">
                     Safety first: strict bounds. No Amazon price updates are
-                    sent until explicitly enabled.
+                    sent until explicitly enabled. Every rule also steps the
+                    price up 3% every 6–12 hours, and stops at the lower of
+                    your max price and 1.1–1.2× the Keepa 90-day average.
                   </p>
                 </div>
                 <button

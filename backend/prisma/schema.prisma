@@ -294,6 +294,9 @@ model Product {
   /// Price the repricer would set if this SKU had no Amazon stock. Not pushed to Seller Central.
   hypotheticalListPrice      Decimal?    @map("hypothetical_list_price") @db.Decimal(10, 2)
   hypotheticalListPriceUpdatedAt DateTime? @map("hypothetical_list_price_updated_at")
+  /// Keepa buy box (else new-offer) 90-day average, cached for the repricer walk-up cap.
+  keepaBuyBoxAvg90           Decimal?    @map("keepa_buy_box_avg90") @db.Decimal(10, 2)
+  keepaBuyBoxAvg90At         DateTime?   @map("keepa_buy_box_avg90_at")
   feeEstimateRawJson         Json?       @map("fee_estimate_raw_json")
   createdAt                  DateTime    @default(now()) @map("created_at")
   updatedAt                  DateTime    @updatedAt @map("updated_at")
@@ -608,6 +611,8 @@ model RepricerSelectedSku {
   ruleSetId String?  @map("rule_set_id")
   /// Hard list-price floor for this SKU only. The engine uses the higher of this and the rule floor.
   minListPrice Decimal? @map("min_list_price") @db.Decimal(14, 2)
+  /// When the slow 3% walk-up last ran or was armed for this SKU.
+  priceWalkUpAt DateTime? @map("price_walk_up_at")
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

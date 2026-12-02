@@ -70,6 +70,7 @@ import { DealCheckService } from './deal-check.service';
     PrepCenterInboundSheetService,
     StockCostSheetReadService,
     DealCheckService,
+    KeepaClient,
   ],
 })
 export class AmazonModule {}

@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
 import { AmazonSpApiClient, SpApiCredentials } from '../amazon/sp-api.client';
+import { KeepaClient } from '../amazon/keepa.client';
+import { marketplaceIdToKeepaDomain } from '../amazon/keepa-deal-check.util';
+import { summarizeKeepaProduct } from '../amazon/keepa-product-summary.util';
+import { applyPriceWalkUp, walkUpCeiling, walkUpKeepaMultiple } from './repricer-walk-up';
 import { AmazonService } from '../amazon/amazon.service';
 import {
   isListingsGetRetryableError,
@@ -24,6 +28,7 @@ export class RepricerService {
     private readonly spApiClient: AmazonSpApiClient,
     @Inject(forwardRef(() => AmazonService))
     private readonly amazonService: AmazonService,
+    private readonly keepa: KeepaClient,
   ) {}
 
   private async getOrgMemberUserIds(orgId: string): Promise<string[]> {
@@ -2095,6 +2100,45 @@ export class RepricerService {
     }
   }
 
+  /** Cached Keepa 90-day buy box average. Refreshed at most daily, and only when a step is due. */
+  private async keepaAvg90ForWalkUp(opts: {
+    product: any;
+    marketplaceId: string;
+    due: boolean;
+  }): Promise<number | null> {
+    const cached =
+      opts.product?.keepaBuyBoxAvg90 != null && Number.isFinite(Number(opts.product.keepaBuyBoxAvg90))
+        ? Number(opts.product.keepaBuyBoxAvg90)
+        : null;
+    const at = opts.product?.keepaBuyBoxAvg90At ? new Date(opts.product.keepaBuyBoxAvg90At) : null;
+    const fresh = at != null && Date.now() - at.getTime() < 24 * 60 * 60 * 1000;
+    if (cached != null && fresh) return cached;
+    if (!opts.due) return cached;
+    const asin = String(opts.product?.asin ?? '').trim();
+    if (!asin || !this.keepa.isConfigured()) return cached;
+    try {
+      const domainId = marketplaceIdToKeepaDomain(opts.marketplaceId);
+      const res = await this.keepa.fetchProduct({ asin, domainId, days: 90, statsDays: 90 });
+      const product = (res.products ?? [])[0];
+      if (!product) return cached;
+      const summary = summarizeKeepaProduct(product, domainId);
+      const avg = summary.buyBox.avg90 ?? summary.new.avg90;
+      await this.prisma.product.update({
+        where: { id: opts.product.id },
+        data: {
+          keepaBuyBoxAvg90: avg as any,
+          keepaBuyBoxAvg90At: new Date(),
+        } as any,
+      });
+      return avg ?? cached;
+    } catch (e) {
+      this.logger.warn(
+        `Keepa 90-day average skipped for ${asin}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return cached;
+    }
+  }
+
   async runEngineForOrg(orgId: string, opts?: { dryRun?: boolean }) {
     const maxPerTickRaw = Number(process.env.REPRICER_MAX_SKUS_PER_TICK ?? 0);
     const maxPerTick =
@@ -2117,6 +2161,8 @@ export class RepricerService {
             estimatedDigitalServiceFeePerUnit: true,
             currentListedPrice: true,
             hypotheticalListPriceUpdatedAt: true,
+            keepaBuyBoxAvg90: true,
+            keepaBuyBoxAvg90At: true,
             feeEstimateRawJson: true,
             inventory: { select: { totalQty: true, availableQty: true } },
           },
@@ -2178,6 +2224,8 @@ export class RepricerService {
             estimatedDigitalServiceFeePerUnit: true,
             currentListedPrice: true,
             hypotheticalListPriceUpdatedAt: true,
+            keepaBuyBoxAvg90: true,
+            keepaBuyBoxAvg90At: true,
             feeEstimateRawJson: true,
             inventory: { select: { totalQty: true, availableQty: true } },
           },
@@ -2477,6 +2525,8 @@ export class RepricerService {
       let message = '';
       let logKind: 'decision' | 'error' = 'decision';
       let nextPrice: number | null = null;
+      let walkedUp = false;
+      let walkArm = false;
       let buyBoxPrice: number | null = null;
       let bestOfferPrice: number | null = null;
       let refPrice: number | null = null;
@@ -2750,6 +2800,40 @@ export class RepricerService {
           }
         }
 
+        const walkCeiling = walkUpCeiling({
+          maxListPrice:
+            maxListPriceRule != null && Number.isFinite(maxListPriceRule) ? maxListPriceRule : null,
+          boundsMaxPrice: bounds?.maxPrice ?? null,
+          keepaAvg90: await this.keepaAvg90ForWalkUp({
+            product: p,
+            marketplaceId,
+            due:
+              current != null &&
+              (row as any).priceWalkUpAt != null &&
+              Date.now() - new Date((row as any).priceWalkUpAt).getTime() >= 6 * 60 * 60 * 1000,
+          }),
+          multiple: walkUpKeepaMultiple(String(p.id)),
+        });
+        const walked = applyPriceWalkUp({
+          productId: String(p.id),
+          current,
+          nextPrice,
+          ceiling: walkCeiling,
+          lastWalkUpAt: (row as any).priceWalkUpAt
+            ? new Date((row as any).priceWalkUpAt)
+            : null,
+          now: new Date(),
+        });
+        nextPrice = walked.nextPrice;
+        walkedUp = walked.walked;
+        walkArm = walked.arm;
+        if (walkArm && (row as any).id) {
+          await (this.prisma as any).repricerSelectedSku.update({
+            where: { id: (row as any).id },
+            data: { priceWalkUpAt: new Date() },
+          });
+        }
+
         // Smart delay: hold off chasing a competitor's price DROP for a short window
         // (anti price-war). Upward moves are always allowed. Disabled if smartDelayEnabled is off.
         if (
@@ -2818,7 +2902,9 @@ export class RepricerService {
                 : 'buyBox';
           const detail = skipWouldRaiseFloor
             ? 'fee_floor_raise'
-            : `${strategy || 'bounds-only'}${refPrice != null ? `, ${refLabel}=${refPrice.toFixed(2)}` : ''}`;
+            : walkedUp
+              ? `walk-up 3%${refPrice != null ? `, ${refLabel}=${refPrice.toFixed(2)}` : ''}`
+              : `${strategy || 'bounds-only'}${refPrice != null ? `, ${refLabel}=${refPrice.toFixed(2)}` : ''}`;
           const isLive = opts?.dryRun === false;
           if (shadowOnly) {
             await this.prisma.product.update({
@@ -2830,6 +2916,12 @@ export class RepricerService {
             });
             message = `Hypothetical price saved at ${nextPrice.toFixed(2)} (no Amazon stock — listing not changed). (${detail})`;
             gateReason = 'hypothetical';
+            if (walkedUp && (row as any).id) {
+              await (this.prisma as any).repricerSelectedSku.update({
+                where: { id: (row as any).id },
+                data: { priceWalkUpAt: new Date() },
+              });
+            }
           } else if (isLive) {
             if (!creds || !sellerId) {
               logKind = 'error';
@@ -2864,6 +2956,12 @@ export class RepricerService {
                   where: { id: p.id },
                   data: { currentListedPrice: nextPrice as any, currentListedPriceUpdatedAt: now } as any,
                 });
+                if (walkedUp && (row as any).id) {
+                  await (this.prisma as any).repricerSelectedSku.update({
+                    where: { id: (row as any).id },
+                    data: { priceWalkUpAt: now },
+                  });
+                }
               } catch (e) {
                 logKind = 'error';
                 message = `LIVE: Amazon price update failed: ${e instanceof Error ? e.message : String(e)}`;
