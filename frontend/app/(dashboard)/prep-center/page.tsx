@@ -201,6 +201,7 @@ export default function PrepCenterPage() {
                 {th("asin", "ASIN")}
                 <th className="px-3 py-2 text-left font-medium">Order</th>
                 <th className="px-3 py-2 text-left font-medium">Checked in</th>
+                {th("dateReceived", "Checked in on")}
                 <th className="px-3 py-2 text-left font-medium">Shipped</th>
                 <th className="px-3 py-2 text-left font-medium">Status</th>
                 {th("daysAtPrep", "Days")}
@@ -229,6 +230,7 @@ export default function PrepCenterPage() {
                     <div className="text-xs text-[var(--muted-foreground)]">{r.supplier || ""}</div>
                   </td>
                   <td className="px-3 py-2 tabular-nums">{r.qtyReceived}/{r.qtyExpected || r.qtyReceived}</td>
+                  <td className="px-3 py-2">{r.dateReceived || "—"}</td>
                   <td className="px-3 py-2 tabular-nums">
                     {r.stage === "not_arrived" ? "—" : `${r.qtyOnShipments}/${r.qtyReceived}`}
                   </td>
@@ -241,7 +243,7 @@ export default function PrepCenterPage() {
               ))}
               {!loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-3 py-6 text-[var(--muted-foreground)]">
+                  <td colSpan={10} className="px-3 py-6 text-[var(--muted-foreground)]">
                     Nothing in this filter.
                   </td>
                 </tr>
