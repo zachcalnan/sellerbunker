@@ -1,4 +1,4 @@
-/* SellerBunker web push service worker — v20 (title £ once; check icon; no sale-card) */
+/* SellerBunker web push service worker — v21 (dashboard summary unblock; clear stale shells) */
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });

@@ -473,6 +473,8 @@ function HomeInner() {
         setLoading(true);
         setError(null);
       }
+      const ac = new AbortController();
+      const kill = window.setTimeout(() => ac.abort(), 25_000);
       try {
         const token = await getToken({ template: "backend" });
         const res = await fetch(
@@ -482,6 +484,7 @@ function HomeInner() {
               end: summaryRangeForApi.end,
             }).toString(),
           {
+            signal: ac.signal,
             headers: {
               Authorization: `Bearer ${token}`,
               ...(selectedMarketplaceId ? { "x-marketplace-id": selectedMarketplaceId } : {}),
@@ -505,6 +508,7 @@ function HomeInner() {
           setSummary(null);
         }
       } finally {
+        window.clearTimeout(kill);
         if (!opts?.silent) setLoading(false);
       }
     },
@@ -1461,12 +1465,15 @@ function ShipmentCarrierCostMonths({
   useEffect(() => {
     if (!isSignedIn) return;
     let cancelled = false;
+    const ac = new AbortController();
+    const kill = window.setTimeout(() => ac.abort(), 15_000);
     const load = async () => {
       try {
         const token = await getToken({ template: "backend" });
         const url = new URL(`${baseUrl}/api/amazon/dashboard/shipment-carrier-costs`);
         if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
         const res = await fetch(url.toString(), {
+          signal: ac.signal,
           headers: {
             Authorization: `Bearer ${token}`,
             ...getDevImpersonationHeaders(devImpersonate),
@@ -1489,11 +1496,15 @@ function ShipmentCarrierCostMonths({
         setStatus("ready");
       } catch {
         if (!cancelled) setStatus("error");
+      } finally {
+        window.clearTimeout(kill);
       }
     };
     void load();
     return () => {
       cancelled = true;
+      ac.abort();
+      window.clearTimeout(kill);
     };
   }, [isSignedIn, getToken, baseUrl, devImpersonate]);
 

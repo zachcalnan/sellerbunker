@@ -11,6 +11,7 @@ export function SubscriptionGate({ children }: { children: React.ReactNode }) {
   const [allowed, setAllowed] = useState<boolean | null>(() =>
     BILLING_BYPASSED ? true : null,
   );
+  const [giveUpWaiting, setGiveUpWaiting] = useState(false);
 
   useEffect(() => {
     if (BILLING_BYPASSED) return;
@@ -20,7 +21,17 @@ export function SubscriptionGate({ children }: { children: React.ReactNode }) {
     queueMicrotask(() => setAllowed(true));
   }, [isLoaded]);
 
-  if (!isLoaded || allowed === null) {
+  // If Clerk never finishes loading (flaky mobile network), don't trap the shell.
+  useEffect(() => {
+    if (BILLING_BYPASSED) return;
+    const t = window.setTimeout(() => {
+      setGiveUpWaiting(true);
+      setAllowed((prev) => prev ?? true);
+    }, 8_000);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  if ((!isLoaded && !giveUpWaiting) || allowed === null) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--background)] text-[var(--foreground)]">
         <p className="text-[var(--muted-foreground)]">Checking access…</p>

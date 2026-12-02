@@ -2835,7 +2835,14 @@ export class AmazonService {
     range?: { start?: string; end?: string },
     marketplaceId?: string,
   ) {
-    await this.ensureRecentOrdersSyncedForOrg(orgId);
+    // Never block dashboard reads on SP-API hot sync — under QuotaExceeded this
+    // awaited for 80s+ and Caddy returned 504 (mobile stuck on "Loading…").
+    void this.ensureRecentOrdersSyncedForOrg(orgId).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `[getAccountSummary] background hot-sync failed orgId=${orgId}: ${msg}`,
+      );
+    });
 
     const marketplaceFilter = this.resolveMarketplaceFilter(marketplaceId);
     let credentials: SpApiCredentials;
@@ -4078,67 +4085,99 @@ export class AmazonService {
       return empty;
     }
 
-    const targets = lastThreeCalendarMonths();
-    const months: Array<{
-      month: string;
-      year: number;
-      cost: number;
-      eventCount: number;
-    }> = [];
-    const byFeeTypeAcc: Record<string, number> = {};
-    const readAmt = (block: unknown) => this.readFinancesCurrencyAmount(block);
+    // Cap live Finances pull — under 429 retries this can run for minutes and
+    // starve dashboard HTTP workers. Prefer empty/cached over hanging mobile UI.
+    const LIVE_BUDGET_MS = 12_000;
+    const refresh = async () => {
+      const targets = lastThreeCalendarMonths();
+      const months: Array<{
+        month: string;
+        year: number;
+        cost: number;
+        eventCount: number;
+      }> = [];
+      const byFeeTypeAcc: Record<string, number> = {};
+      const readAmt = (block: unknown) => this.readFinancesCurrencyAmount(block);
 
-    for (const target of targets) {
-      let signed = 0;
-      let eventCount = 0;
-      try {
-        const range = await this.fetchFinancialEventsPostedRangeAllPages(
-          credentials,
-          target.startIso,
-          target.endIso,
-        );
-        const bucket = this.getFinancialEventsBucket(range.merged);
-        const sums = sumInboundShippingFromFinancialEventsBucket(bucket, readAmt);
-        signed = sums.signedTotal;
-        eventCount = sums.eventCount;
-        for (const [ft, amt] of Object.entries(sums.byFeeType)) {
-          byFeeTypeAcc[ft] = Math.round(((byFeeTypeAcc[ft] ?? 0) + amt) * 100) / 100;
+      for (const target of targets) {
+        let signed = 0;
+        let eventCount = 0;
+        try {
+          const range = await this.fetchFinancialEventsPostedRangeAllPages(
+            credentials,
+            target.startIso,
+            target.endIso,
+          );
+          const bucket = this.getFinancialEventsBucket(range.merged);
+          const sums = sumInboundShippingFromFinancialEventsBucket(bucket, readAmt);
+          signed = sums.signedTotal;
+          eventCount = sums.eventCount;
+          for (const [ft, amt] of Object.entries(sums.byFeeType)) {
+            byFeeTypeAcc[ft] = Math.round(((byFeeTypeAcc[ft] ?? 0) + amt) * 100) / 100;
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.logger.warn(
+            `[getShipmentCarrierCosts] ${target.name} ${target.year} failed: ${msg}`,
+          );
         }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        this.logger.warn(
-          `[getShipmentCarrierCosts] ${target.name} ${target.year} failed: ${msg}`,
-        );
+        months.push({
+          month: target.name,
+          year: target.year,
+          cost: inboundShippingSpendFromSigned(signed),
+          eventCount,
+        });
+        await new Promise<void>((r) => setTimeout(r, 250));
       }
-      months.push({
-        month: target.name,
-        year: target.year,
-        cost: inboundShippingSpendFromSigned(signed),
-        eventCount,
-      });
-      // Soft throttle between month windows
-      await new Promise<void>((r) => setTimeout(r, 250));
-    }
 
-    const totalLastThreeMonths =
-      Math.round(months.reduce((s, m) => s + m.cost, 0) * 100) / 100;
-    const byFeeType = Object.entries(byFeeTypeAcc)
-      .map(([feeType, signedAmt]) => ({
-        feeType,
-        cost: inboundShippingSpendFromSigned(signedAmt),
-      }))
-      .sort((a, b) => b.cost - a.cost);
+      const totalLastThreeMonths =
+        Math.round(months.reduce((s, m) => s + m.cost, 0) * 100) / 100;
+      const byFeeType = Object.entries(byFeeTypeAcc)
+        .map(([feeType, signedAmt]) => ({
+          feeType,
+          cost: inboundShippingSpendFromSigned(signedAmt),
+        }))
+        .sort((a, b) => b.cost - a.cost);
 
-    const body = {
-      enabled: true,
-      currency: 'GBP' as const,
-      source: 'amazon_finances_inbound_transport' as const,
-      sourceLabel,
-      updatedAt: new Date().toISOString(),
-      totalLastThreeMonths,
-      months,
-      byFeeType,
+      return {
+        enabled: true,
+        currency: 'GBP' as const,
+        source: 'amazon_finances_inbound_transport' as const,
+        sourceLabel,
+        updatedAt: new Date().toISOString(),
+        totalLastThreeMonths,
+        months,
+        byFeeType,
+      };
     };
+
+    let body: typeof empty & {
+      enabled: boolean;
+      updatedAt: string | null;
+      totalLastThreeMonths: number;
+      months: Array<{
+        month: string;
+        year: number;
+        cost: number;
+        eventCount: number;
+      }>;
+      byFeeType: Array<{ feeType: string; cost: number }>;
+    };
+    try {
+      body = await Promise.race([
+        refresh(),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error(`shipment-carrier-costs live budget ${LIVE_BUDGET_MS}ms exceeded`)),
+            LIVE_BUDGET_MS,
+          ),
+        ),
+      ]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`[getShipmentCarrierCosts] giving up live refresh: ${msg}`);
+      return empty;
+    }
 
     try {
       await this.redis.set(cacheKey, JSON.stringify(body), 6 * 60 * 60);
@@ -5233,7 +5272,13 @@ export class AmazonService {
     preferredUserId?: string,
     marketplaceId?: string,
   ) {
-    await this.ensureRecentOrdersSyncedForOrg(orgId);
+    // Same as getAccountSummary / listOrders: serve DB immediately; sync in background.
+    void this.ensureRecentOrdersSyncedForOrg(orgId).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `[getSalesTimeSeries] background hot-sync failed orgId=${orgId}: ${msg}`,
+      );
+    });
 
     const marketplaceFilter = this.resolveMarketplaceFilter(marketplaceId);
     let credentials: SpApiCredentials;
