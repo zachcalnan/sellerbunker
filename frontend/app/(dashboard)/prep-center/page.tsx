@@ -59,12 +59,11 @@ const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
 function rowTone(row: LotRow): string {
   if (row.stage === "closed") return "text-[var(--muted-foreground)]";
-  if (row.stage === "not_arrived") {
-    return row.daysAtPrep != null && row.daysAtPrep > 14 ? "bg-red-500/10" : "";
-  }
   if (row.daysAtPrep == null) return "";
-  if (row.daysAtPrep > 14) return "bg-red-500/10";
-  if (row.daysAtPrep > 7) return "bg-amber-500/10";
+  if (row.stage === "not_arrived") {
+    return row.daysAtPrep > 14 ? "bg-red-500/10" : "";
+  }
+  if (row.stage === "at_prep" && row.daysAtPrep > 5) return "bg-red-500/10";
   return "";
 }
 
