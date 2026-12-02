@@ -2440,7 +2440,7 @@ type StockCostPipelineProps = {
   currency: string;
 };
 
-const STOCK_COST_CLIENT_CACHE_PREFIX = "sb:stock-cost-pipeline:v3";
+const STOCK_COST_CLIENT_CACHE_PREFIX = "sb:stock-cost-pipeline:v4";
 
 function stockCostClientCacheKey(marketplaceId: string | null | undefined) {
   return `${STOCK_COST_CLIENT_CACHE_PREFIX}:${marketplaceId?.trim() || "all"}`;

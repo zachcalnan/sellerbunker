@@ -1564,6 +1564,96 @@ export type StageSalePrice = {
   feePerUnit: number | null;
 };
 
+/**
+ * Merge state for ASIN-level sale/fee used by purchased + prep profit.
+ * Tracks whether the fee came from a priced product so unlisted sibling
+ * SKUs (e.g. SUP-* catalog rows with stub fee estimates) cannot overwrite
+ * a real fee estimated at the live list price.
+ */
+export type StageSalePriceMergeState = StageSalePrice & {
+  feeFromPricedProduct: boolean;
+  feeUpdatedAtMs: number;
+};
+
+export function toStageSalePrice(
+  state: StageSalePriceMergeState,
+): StageSalePrice {
+  return {
+    hypothetical: state.hypothetical,
+    listed: state.listed,
+    feePerUnit: state.feePerUnit,
+  };
+}
+
+/**
+ * Merge one product row into the ASIN sale/fee map for pre-Amazon stages.
+ * - Prices: first positive hypo / listed wins (later empty rows do not clear).
+ * - Fees from priced products (listed or hypo > 0) always beat unpriced siblings.
+ * - Among priced products, prefer the freshest fee estimate timestamp.
+ */
+export function mergeStageSalePriceForAsin(
+  prev: StageSalePriceMergeState | undefined,
+  incoming: {
+    hypothetical: number | null;
+    listed: number | null;
+    feePerUnit: number | null;
+    feeUpdatedAtMs?: number;
+  },
+): StageSalePriceMergeState {
+  const hypoIn =
+    incoming.hypothetical != null &&
+    Number.isFinite(incoming.hypothetical) &&
+    incoming.hypothetical > 0
+      ? incoming.hypothetical
+      : null;
+  const listedIn =
+    incoming.listed != null &&
+    Number.isFinite(incoming.listed) &&
+    incoming.listed > 0
+      ? incoming.listed
+      : null;
+  const hasPrice = hypoIn != null || listedIn != null;
+  const feeIn =
+    incoming.feePerUnit != null &&
+    Number.isFinite(incoming.feePerUnit) &&
+    incoming.feePerUnit > 0
+      ? incoming.feePerUnit
+      : null;
+  const feeAt =
+    incoming.feeUpdatedAtMs != null && Number.isFinite(incoming.feeUpdatedAtMs)
+      ? incoming.feeUpdatedAtMs
+      : 0;
+
+  const hypothetical = hypoIn ?? prev?.hypothetical ?? null;
+  const listed = listedIn ?? prev?.listed ?? null;
+
+  let feePerUnit = prev?.feePerUnit ?? null;
+  let feeFromPricedProduct = prev?.feeFromPricedProduct ?? false;
+  let feeUpdatedAtMs = prev?.feeUpdatedAtMs ?? 0;
+
+  if (feeIn != null) {
+    if (hasPrice) {
+      if (!feeFromPricedProduct || feeAt >= feeUpdatedAtMs) {
+        feePerUnit = feeIn;
+        feeFromPricedProduct = true;
+        feeUpdatedAtMs = feeAt;
+      }
+    } else if (!feeFromPricedProduct && feePerUnit == null) {
+      // Unpriced sibling: fill only when we have no fee yet; never clobber.
+      feePerUnit = feeIn;
+      feeUpdatedAtMs = feeAt;
+    }
+  }
+
+  return {
+    hypothetical,
+    listed,
+    feePerUnit,
+    feeFromPricedProduct,
+    feeUpdatedAtMs,
+  };
+}
+
 export type SheetAwarePipelineResult = {
   stockPurchasedQty: number;
   stockPurchasedCost: number;

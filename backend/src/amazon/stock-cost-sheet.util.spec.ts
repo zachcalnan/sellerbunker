@@ -34,8 +34,10 @@ import {
   resolvePurchaseSheetFinalStatusFormat,
   resolvePurchaseSheetSentStatusFormat,
   sheetUnitCostToCogs,
+  mergeStageSalePriceForAsin,
   stageUnitProfit,
   sumSheetAwareStockCostPipeline,
+  toStageSalePrice,
 } from './stock-cost-sheet.util';
 
 describe('stock-cost-sheet.util', () => {
@@ -1533,6 +1535,62 @@ describe('stock-cost-sheet.util', () => {
       expect(tot.stockPurchasedProfit).toBe(0);
       expect(tot.stockForPrepProfit).toBe(0);
       expect(tot.totalProfit).toBe(0);
+    });
+  });
+
+  describe('mergeStageSalePriceForAsin', () => {
+    it('does not let an unpriced SUP sibling overwrite a priced product fee', () => {
+      const priced = mergeStageSalePriceForAsin(undefined, {
+        hypothetical: null,
+        listed: 265,
+        feePerUnit: 21.72,
+        feeUpdatedAtMs: 1000,
+      });
+      const afterSup = mergeStageSalePriceForAsin(priced, {
+        hypothetical: null,
+        listed: null,
+        feePerUnit: 3.85,
+        feeUpdatedAtMs: 2000,
+      });
+      expect(toStageSalePrice(afterSup)).toEqual({
+        hypothetical: null,
+        listed: 265,
+        feePerUnit: 21.72,
+      });
+      expect(afterSup.feeFromPricedProduct).toBe(true);
+    });
+
+    it('lets a fresher priced fee replace an older priced fee', () => {
+      const older = mergeStageSalePriceForAsin(undefined, {
+        hypothetical: null,
+        listed: 39,
+        feePerUnit: 7.0,
+        feeUpdatedAtMs: 1000,
+      });
+      const newer = mergeStageSalePriceForAsin(older, {
+        hypothetical: null,
+        listed: 39,
+        feePerUnit: 7.97,
+        feeUpdatedAtMs: 2000,
+      });
+      expect(newer.feePerUnit).toBe(7.97);
+    });
+
+    it('keeps first positive listed when a later row has no price', () => {
+      const first = mergeStageSalePriceForAsin(undefined, {
+        hypothetical: 180,
+        listed: 175,
+        feePerUnit: 30,
+        feeUpdatedAtMs: 1,
+      });
+      const second = mergeStageSalePriceForAsin(first, {
+        hypothetical: null,
+        listed: null,
+        feePerUnit: null,
+      });
+      expect(second.hypothetical).toBe(180);
+      expect(second.listed).toBe(175);
+      expect(second.feePerUnit).toBe(30);
     });
   });
 });

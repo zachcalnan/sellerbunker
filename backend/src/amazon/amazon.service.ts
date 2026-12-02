@@ -26,7 +26,12 @@ import {
   allocateStockCostPipelineSku,
   sumStockCostPipeline,
 } from './stock-cost-pipeline.util';
-import { sumSheetAwareStockCostPipeline } from './stock-cost-sheet.util';
+import {
+  mergeStageSalePriceForAsin,
+  sumSheetAwareStockCostPipeline,
+  toStageSalePrice,
+  type StageSalePriceMergeState,
+} from './stock-cost-sheet.util';
 import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { RedisService } from '../redis/redis.service';
 import type { IngestSupplierOrderDto } from './dto/ingest-supplier-order.dto';
@@ -133,7 +138,7 @@ const PRISMA_RETURNED_AMAZON_ORDER_STATUSES: string[] = [
 ];
 
 /** Dashboard stock-cost tiles: serve last-good Redis snapshot; soft-revalidate. */
-const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v3';
+const STOCK_COST_RESPONSE_CACHE_PREFIX = 'stock-cost:dashboard-response:v4';
 const STOCK_COST_RESPONSE_HARD_TTL_SEC = 30 * 60;
 const STOCK_COST_RESPONSE_SOFT_TTL_MS = 45 * 1000;
 const STOCK_COST_RESPONSE_REFRESH_LOCK_PREFIX =
@@ -4702,32 +4707,46 @@ export class AmazonService {
       return Math.max(0, Number(m.inboundQty) || 0);
     };
 
+    // Stored Product Fees estimates are ex-VAT. Non–VAT-registered sellers
+    // (and VAT-reg before effective date) should cost fees inc-VAT — same as
+    // deal-check / order P&L — or stage profit is systematically overstated.
+    const vatSettings = await this.getVatSettingsForOrg(orgId);
+    const includeFeeVat = this.shouldShowAmazonFeesWithVatIncluded(
+      vatSettings,
+      new Date(),
+    );
+    const feeVatRatePct = vatSettings?.vatRatePct ?? 20;
+
     const feePerUnitOf = (product: ProductRow): number | null => {
       const total =
         product.estimatedAmazonFeePerUnit != null
           ? Math.abs(toNum(product.estimatedAmazonFeePerUnit))
           : 0;
-      if (total > 0) return total;
-      const ref =
-        product.estimatedReferralFeePerUnit != null
-          ? Math.abs(toNum(product.estimatedReferralFeePerUnit))
-          : 0;
-      const fba =
-        product.estimatedFbaFeePerUnit != null
-          ? Math.abs(toNum(product.estimatedFbaFeePerUnit))
-          : 0;
-      const dsf =
-        product.estimatedDigitalServiceFeePerUnit != null
-          ? Math.abs(toNum(product.estimatedDigitalServiceFeePerUnit))
-          : 0;
-      const parts = ref + fba + dsf;
-      return parts > 0 ? parts : null;
+      let raw: number | null = null;
+      if (total > 0) {
+        raw = total;
+      } else {
+        const ref =
+          product.estimatedReferralFeePerUnit != null
+            ? Math.abs(toNum(product.estimatedReferralFeePerUnit))
+            : 0;
+        const fba =
+          product.estimatedFbaFeePerUnit != null
+            ? Math.abs(toNum(product.estimatedFbaFeePerUnit))
+            : 0;
+        const dsf =
+          product.estimatedDigitalServiceFeePerUnit != null
+            ? Math.abs(toNum(product.estimatedDigitalServiceFeePerUnit))
+            : 0;
+        const parts = ref + fba + dsf;
+        raw = parts > 0 ? parts : null;
+      }
+      if (raw == null) return null;
+      if (!includeFeeVat) return raw;
+      return amountInclVatFromEx(raw, feeVatRatePct);
     };
 
-    const saleByAsin = new Map<
-      string,
-      { hypothetical: number | null; listed: number | null; feePerUnit: number | null }
-    >();
+    const saleByAsinMerge = new Map<string, StageSalePriceMergeState>();
 
     /** Products contributing Amazon-held qty but missing fee estimates. */
     const missingFeeProductIds = new Set<string>();
@@ -4772,13 +4791,16 @@ export class AmazonService {
       const feePerUnit = feePerUnitOf(product);
       const asinKey = (product.asin ?? '').trim().toUpperCase();
       if (asinKey) {
-        const prev = saleByAsin.get(asinKey);
-        saleByAsin.set(asinKey, {
-          hypothetical:
-            hypo > 0 ? hypo : prev?.hypothetical && prev.hypothetical > 0 ? prev.hypothetical : null,
-          listed: listed > 0 ? listed : prev?.listed && prev.listed > 0 ? prev.listed : null,
-          feePerUnit: feePerUnit ?? prev?.feePerUnit ?? null,
-        });
+        saleByAsinMerge.set(
+          asinKey,
+          mergeStageSalePriceForAsin(saleByAsinMerge.get(asinKey), {
+            hypothetical: hypo > 0 ? hypo : null,
+            listed: listed > 0 ? listed : null,
+            feePerUnit,
+            feeUpdatedAtMs:
+              product.estimatedAmazonFeeUpdatedAt?.getTime() ?? 0,
+          }),
+        );
         if (!productIdByAsin.has(asinKey)) {
           productIdByAsin.set(asinKey, product.id);
         }
@@ -4800,6 +4822,13 @@ export class AmazonService {
         feePerUnit,
       });
     }
+
+    const saleByAsin = new Map(
+      [...saleByAsinMerge.entries()].map(([asin, state]) => [
+        asin,
+        toStageSalePrice(state),
+      ]),
+    );
 
     // Inventory held is for prep clamping only — not for Home/Prep→sent.
     const amazonHeldByAsin = new Map<string, number>();
