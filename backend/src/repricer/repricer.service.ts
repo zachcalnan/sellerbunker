@@ -149,6 +149,7 @@ export class RepricerService {
         estimatedReferralFeePerUnit: true,
         estimatedFbaFeePerUnit: true,
         estimatedDigitalServiceFeePerUnit: true,
+        feeEstimateRawJson: true,
         inventory: {
           select: {
             totalQty: true,
@@ -185,23 +186,25 @@ export class RepricerService {
         const activeUnits30d = unitsByProductId.get(p.id) ?? 0;
         const rollup =
           p.estimatedAmazonFeePerUnit != null ? Number(p.estimatedAmazonFeePerUnit) : null;
-        const aligned = this.amazonService.repricerAmazonFeePerUnitFromProduct(
-          {
-            currentListedPrice: p.currentListedPrice,
-            estimatedReferralFeePerUnit: (p as any).estimatedReferralFeePerUnit,
-            estimatedFbaFeePerUnit: (p as any).estimatedFbaFeePerUnit,
-            estimatedDigitalServiceFeePerUnit: (p as any).estimatedDigitalServiceFeePerUnit,
-            estimatedAmazonFeePerUnit: p.estimatedAmazonFeePerUnit,
-          },
-          financesSnap.get(p.id) ?? null,
-          feeVat,
-        );
-        const alignedSafe =
-          aligned != null && Number.isFinite(aligned) && aligned >= 0.01 ? aligned : null;
         const price =
           p.currentListedPrice != null && Number.isFinite(Number(p.currentListedPrice))
             ? Number(p.currentListedPrice)
             : null;
+        const quote = this.sellerFeeQuote(
+          price,
+          {
+            estimatedReferralFeePerUnit: (p as any).estimatedReferralFeePerUnit,
+            estimatedFbaFeePerUnit: (p as any).estimatedFbaFeePerUnit,
+            estimatedDigitalServiceFeePerUnit: (p as any).estimatedDigitalServiceFeePerUnit,
+            estimatedAmazonFeePerUnit: p.estimatedAmazonFeePerUnit,
+            feeEstimateRawJson: (p as any).feeEstimateRawJson,
+          },
+          financesSnap.get(p.id) ?? null,
+          feeVat,
+        );
+        const quoted = price != null ? quote.at(price) : null;
+        const alignedSafe =
+          quoted != null && Number.isFinite(quoted) && quoted >= 0.01 ? quoted : null;
         const cogsRaw =
           p.costOfGoods != null && Number.isFinite(Number(p.costOfGoods)) && Number(p.costOfGoods) > 0
             ? Number(p.costOfGoods)
@@ -1435,6 +1438,7 @@ export class RepricerService {
       feeEstimateRawJson?: unknown;
     },
     feeVat?: { includeFeeVat: boolean; vatRatePct: number } | null,
+    listedPrice?: number | null,
   ): { k: number; b: number; referralRate: number | null } {
     const toNum = (v: unknown): number | null => {
       if (v == null) return null;
@@ -1467,7 +1471,10 @@ export class RepricerService {
     }
 
     let referralRate: number | null = null;
-    if (ref > 1e-9 && priceAtEstimate != null) referralRate = ref / priceAtEstimate;
+    const listed =
+      listedPrice != null && Number.isFinite(listedPrice) && listedPrice > 0 ? listedPrice : null;
+    const rateBase = priceAtEstimate ?? listed;
+    if (ref > 1e-9 && rateBase != null) referralRate = ref / rateBase;
     // Clamp to a sane category range; otherwise fall back to standard 15% so referral still scales.
     if (
       referralRate == null ||
@@ -1511,6 +1518,88 @@ export class RepricerService {
     const k = referralRate * (1 + digRate) * vatMult;
     const b = fba * (1 + digRate) * vatMult;
     return { k, b, referralRate };
+  }
+
+  /**
+   * One fee quote for the ROI floor and the repricer row.
+   * The product referral rate is anchored to the current list price (or the fee-estimate price).
+   * At every candidate price we take the higher of that quote and the settled-fee model.
+   */
+  private sellerFeeQuote(
+    anchorPrice: number | null,
+    product: {
+      estimatedReferralFeePerUnit?: unknown;
+      estimatedFbaFeePerUnit?: unknown;
+      estimatedDigitalServiceFeePerUnit?: unknown;
+      estimatedAmazonFeePerUnit?: unknown;
+      feeEstimateRawJson?: unknown;
+    },
+    financesSnap: {
+      quantity: number;
+      revenueTotal: number;
+      amazonFeesTotal: number;
+      settledReferralFeeTotal?: number | null;
+      settledFbaFeeTotal?: number | null;
+      settledDigitalServiceFeeTotal?: number | null;
+      feesSource?: 'finances' | 'order_estimate';
+    } | null,
+    feeVat: { includeFeeVat: boolean; vatRatePct: number } | null,
+  ): { at: (price: number) => number | null; model: { k: number; b: number } | null } {
+    const financesFeeModel =
+      financesSnap?.settledReferralFeeTotal != null
+        ? this.repricerFeeModelFromFinancesSnapshot(financesSnap)
+        : null;
+    const productFeeModel = this.repricerFeeModel(
+      {
+        estimatedReferralFeePerUnit: product.estimatedReferralFeePerUnit,
+        estimatedFbaFeePerUnit: product.estimatedFbaFeePerUnit,
+        estimatedDigitalServiceFeePerUnit: product.estimatedDigitalServiceFeePerUnit,
+        feeEstimateRawJson: product.feeEstimateRawJson,
+      },
+      feeVat,
+      anchorPrice,
+    );
+    const linear = (model: { k: number; b: number } | null, price: number): number | null => {
+      if (!model || !Number.isFinite(price) || price <= 0) return null;
+      const n = Math.abs(model.k * price + model.b);
+      return Number.isFinite(n) && n >= 0.01 ? n : null;
+    };
+    const at = (price: number): number | null => {
+      const fromFinances =
+        financesFeeModel != null && financesFeeModel.k > 1e-9
+          ? linear(financesFeeModel, price)
+          : financesFeeModel != null
+            ? financesFeeModel.flatFeePerUnit
+            : null;
+      const fromProduct =
+        productFeeModel.referralRate != null ? linear(productFeeModel, price) : null;
+      if (fromFinances != null && fromProduct != null) return Math.max(fromFinances, fromProduct);
+      if (fromProduct != null || fromFinances != null) return fromProduct ?? fromFinances;
+      const fallback = this.amazonService.repricerAmazonFeePerUnitFromProduct(
+        {
+          currentListedPrice: price,
+          estimatedReferralFeePerUnit: product.estimatedReferralFeePerUnit,
+          estimatedFbaFeePerUnit: product.estimatedFbaFeePerUnit,
+          estimatedDigitalServiceFeePerUnit: product.estimatedDigitalServiceFeePerUnit,
+          estimatedAmazonFeePerUnit: product.estimatedAmazonFeePerUnit,
+        },
+        financesSnap,
+        feeVat,
+      );
+      return fallback != null && Number.isFinite(fallback) ? Math.abs(fallback) : null;
+    };
+    const probe = anchorPrice != null && anchorPrice > 0 ? anchorPrice : 100;
+    const finAt = financesFeeModel ? linear(financesFeeModel, probe) ?? financesFeeModel.flatFeePerUnit : null;
+    const prodAt = productFeeModel.referralRate != null ? linear(productFeeModel, probe) : null;
+    const model =
+      prodAt != null && (finAt == null || prodAt >= finAt - 1e-9)
+        ? { k: productFeeModel.k, b: productFeeModel.b }
+        : financesFeeModel != null
+          ? { k: financesFeeModel.k, b: financesFeeModel.b }
+          : productFeeModel.referralRate != null
+            ? { k: productFeeModel.k, b: productFeeModel.b }
+            : null;
+    return { at, model };
   }
 
   /**
@@ -2543,67 +2632,8 @@ export class RepricerService {
       const costRaw = p?.costOfGoods != null ? Number(p.costOfGoods) : null;
       const cost = this.isSuspiciousCogs(costRaw, current) ? null : costRaw;
       const financesSnapRow = financesSnapEngine.get(p.id) ?? null;
-      const financesFeeModel =
-        financesSnapRow?.settledReferralFeeTotal != null
-          ? this.repricerFeeModelFromFinancesSnapshot(financesSnapRow)
-          : null;
-      // Price-aware fee from Product Fees (referral FinalFee + pre-promo FBA FeeAmount).
-      // Pass feeVat so NON_VAT orgs cost Product Fees all-in (Finances path stays as stored).
-      const productFeeModel = this.repricerFeeModel(
-        {
-          estimatedReferralFeePerUnit: (p as any)?.estimatedReferralFeePerUnit,
-          estimatedFbaFeePerUnit: (p as any)?.estimatedFbaFeePerUnit,
-          estimatedDigitalServiceFeePerUnit: (p as any)?.estimatedDigitalServiceFeePerUnit,
-          feeEstimateRawJson: (p as any)?.feeEstimateRawJson,
-        },
-        feeVat,
-      );
-      const settledFinances = financesSnapRow?.feesSource === 'finances' && financesFeeModel != null;
-      // Settled Finances = real money. Until then, take the more expensive of order-estimate vs
-      // conservative product fees so FBA promos / thin estimates cannot collapse the ROI floor.
-      let activeFeeModel = financesFeeModel ?? productFeeModel;
-      let useLinearFee =
-        financesFeeModel != null
-          ? financesFeeModel.k > 1e-9
-          : productFeeModel.referralRate != null;
-      if (!settledFinances && financesFeeModel != null && productFeeModel.referralRate != null) {
-        const probe =
-          current != null && Number.isFinite(current) && current > 0 ? current : 100;
-        const feeOrder = Math.abs(financesFeeModel.k * probe + financesFeeModel.b);
-        const feeProd = Math.abs(productFeeModel.k * probe + productFeeModel.b);
-        if (feeProd >= feeOrder - 1e-9) {
-          activeFeeModel = productFeeModel;
-          useLinearFee = true;
-        }
-      }
-      const feeAtPriceModel = (price: number): number | null => {
-        let fromActive: number | null = null;
-        if (useLinearFee && Number.isFinite(price)) {
-          fromActive = Math.abs(activeFeeModel.k * price + activeFeeModel.b);
-        } else if (financesFeeModel != null) {
-          fromActive = financesFeeModel.flatFeePerUnit;
-        } else {
-          const out = this.amazonService.repricerAmazonFeePerUnitFromProduct(
-            {
-              currentListedPrice: price,
-              estimatedReferralFeePerUnit: (p as any)?.estimatedReferralFeePerUnit,
-              estimatedFbaFeePerUnit: (p as any)?.estimatedFbaFeePerUnit,
-              estimatedDigitalServiceFeePerUnit: (p as any)?.estimatedDigitalServiceFeePerUnit,
-              estimatedAmazonFeePerUnit: p?.estimatedAmazonFeePerUnit,
-            },
-            financesSnapRow,
-            feeVat,
-          );
-          fromActive = out != null && Number.isFinite(out) ? Math.abs(out) : null;
-        }
-        if (settledFinances) return fromActive;
-        let fromProduct: number | null = null;
-        if (productFeeModel.referralRate != null && Number.isFinite(price)) {
-          fromProduct = Math.abs(productFeeModel.k * price + productFeeModel.b);
-        }
-        if (fromActive != null && fromProduct != null) return Math.max(fromActive, fromProduct);
-        return fromActive ?? fromProduct;
-      };
+      const feeQuote = this.sellerFeeQuote(current, p, financesSnapRow, feeVat);
+      const feeAtPriceModel = (price: number): number | null => feeQuote.at(price);
       const fee = feeAtPriceModel(
         current != null && Number.isFinite(current) && current > 0 ? current : 0,
       );
@@ -2618,10 +2648,7 @@ export class RepricerService {
       // treat as the seller's cost (product estimate vs order snapshot, whichever
       // is higher). Using the cheap model lets a 15% rule sit at ~12% on the
       // fee shown in the UI. Fall back to that higher flat fee for the floor.
-      let boundsFeeModel =
-        useLinearFee && activeFeeModel
-          ? { k: activeFeeModel.k, b: activeFeeModel.b }
-          : null;
+      let boundsFeeModel = feeQuote.model;
       if (
         boundsFeeModel &&
         fee != null &&
@@ -3150,16 +3177,12 @@ export class RepricerService {
         maxRoiPct,
         cost,
         fee,
-        feeModel: useLinearFee
+        feeModel: feeQuote.model
           ? {
-              referralRate: activeFeeModel.referralRate,
-              k: Math.round(activeFeeModel.k * 1e6) / 1e6,
-              b: Math.round(activeFeeModel.b * 100) / 100,
-              source: financesFeeModel?.source ?? 'product_estimate',
+              k: Math.round(feeQuote.model.k * 1e6) / 1e6,
+              b: Math.round(feeQuote.model.b * 100) / 100,
             }
-          : financesFeeModel
-            ? { source: financesFeeModel.source, flatFeePerUnit: financesFeeModel.flatFeePerUnit }
-            : null,
+          : null,
         bounds: bounds ?? null,
         ruleSetId: preset.id,
         ruleSetName: preset.name ?? null,
