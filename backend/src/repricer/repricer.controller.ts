@@ -48,6 +48,11 @@ export class RepricerController {
     return this.repricer.getSelectedSkus(req.user.orgId);
   }
 
+  @Get('summary')
+  async summary(@Req() req: { user: { orgId: string } }) {
+    return this.repricer.getRunSummary(req.user.orgId);
+  }
+
   @Get('logs')
   async logs(
     @Req() req: { user: { orgId: string } },

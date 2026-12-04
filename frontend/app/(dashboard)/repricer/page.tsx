@@ -431,6 +431,16 @@ export default function RepricerPage() {
     presets: RulePresetApi[];
     activePresetId: string | null;
   }>({ presets: [], activePresetId: null });
+  const [runSummary, setRunSummary] = useState<{
+    asins: number;
+    buyBox: number;
+    lowestOffer: number;
+    onMinimum: number;
+    noBuyBox: number;
+    raised: number;
+    cut: number;
+    held: number;
+  } | null>(null);
 
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
@@ -568,12 +578,13 @@ export default function RepricerPage() {
       });
       const q = query.trim();
       if (q) params.set("q", q);
-      const [candRes, selRes] = await Promise.all([
+      const [candRes, selRes, sumRes] = await Promise.all([
         fetch(`${baseUrl}/api/repricer/candidates?${params.toString()}`, {
           headers,
           cache: "no-store",
         }),
         fetch(`${baseUrl}/api/repricer/selected`, { headers, cache: "no-store" }),
+        fetch(`${baseUrl}/api/repricer/summary`, { headers, cache: "no-store" }),
       ]);
       if (!candRes.ok || !selRes.ok) {
         throw new Error("Could not load repricer data");
@@ -594,6 +605,19 @@ export default function RepricerPage() {
         setRepricerBuild(typeof candJson.meta?.build === "string" ? candJson.meta.build : null);
       }
       setAssignments(Array.isArray(sel) ? sel : []);
+      if (sumRes.ok) {
+        const sum = (await sumRes.json()) as {
+          asins: number;
+          buyBox: number;
+          lowestOffer: number;
+          onMinimum: number;
+          noBuyBox: number;
+          raised: number;
+          cut: number;
+          held: number;
+        };
+        setRunSummary(sum);
+      }
     } catch (e) {
       const msg =
         e instanceof Error && e.message === "Failed to fetch"
@@ -1525,7 +1549,8 @@ export default function RepricerPage() {
           to free a slot.
         </p>
 
-        <div className="max-w-3xl rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
           <h2 className="text-sm font-semibold text-[var(--foreground)]">
             Saved pricing rules
           </h2>
@@ -1637,6 +1662,54 @@ export default function RepricerPage() {
               })}
             </ul>
           )}
+        </div>
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
+          <div className="flex items-end justify-between gap-3">
+            <h2 className="text-sm font-semibold text-[var(--foreground)]">Right now</h2>
+            <div className="text-right">
+              <div className="text-2xl font-semibold tabular-nums leading-none">
+                {runSummary?.asins ?? "—"}
+              </div>
+              <div className="mt-1 text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">
+                ASINs on a rule
+              </div>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {(
+              [
+                ["Buy box", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
+                ["Lowest offer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
+                ["On minimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
+                ["No buy box", runSummary?.noBuyBox, "text-[var(--foreground)]"],
+              ] as const
+            ).map(([label, value, tone]) => (
+              <div
+                key={label}
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--background)]/40 px-3 py-2"
+              >
+                <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
+                  {value ?? "—"}
+                </div>
+                <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">{label}</div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-[11px] text-[var(--muted-foreground)]">
+            Last pass{" "}
+            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+              {runSummary?.raised ?? 0} up
+            </span>
+            {" · "}
+            <span className="font-semibold text-rose-700 dark:text-rose-300">
+              {runSummary?.cut ?? 0} down
+            </span>
+            {" · "}
+            <span className="font-semibold text-[var(--foreground)]">
+              {runSummary?.held ?? 0} held
+            </span>
+          </p>
+        </div>
         </div>
 
         {err ? (

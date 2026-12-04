@@ -1218,6 +1218,103 @@ export class RepricerService {
     return this.serializeRuleRow(finalRow);
   }
 
+  async getRunSummary(orgId: string) {
+    const selected = await (this.prisma as any).repricerSelectedSku.findMany({
+      where: { orgId, enabled: true, ruleSetId: { not: null } },
+      select: { product: { select: { id: true, asin: true } } },
+    });
+    const asinOf = new Map<string, string>();
+    for (const row of selected ?? []) {
+      const id = String(row.product?.id ?? '');
+      if (!id) continue;
+      const asin = String(row.product?.asin ?? '').trim().toUpperCase();
+      asinOf.set(id, asin || id);
+    }
+    const ids = [...asinOf.keys()];
+    const summary = {
+      asins: new Set(asinOf.values()).size,
+      buyBox: 0,
+      lowestOffer: 0,
+      onMinimum: 0,
+      noBuyBox: 0,
+      raised: 0,
+      cut: 0,
+      held: 0,
+    };
+    if (!ids.length) return summary;
+
+    const logs = await this.prisma.$queryRaw<
+      Array<{
+        product_id: string;
+        prev_price: unknown;
+        next_price: unknown;
+        context: unknown;
+      }>
+    >(Prisma.sql`
+      SELECT DISTINCT ON ("product_id")
+        "product_id", "prev_price", "next_price", "context"
+      FROM "repricer_logs"
+      WHERE "org_id" = ${orgId}
+        AND "product_id" IN (${Prisma.join(ids)})
+      ORDER BY "product_id", "created_at" DESC
+    `);
+
+    const num = (v: unknown): number | null => {
+      const n = typeof v === 'number' ? v : Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const near = (a: number | null, b: number | null) =>
+      a != null && b != null && Math.abs(a - b) <= 0.02;
+
+    type Pos = 'buyBox' | 'lowest' | 'floor' | 'noBuyBox' | 'other';
+    type Move = 'raised' | 'cut' | 'held';
+    const posRank: Record<Pos, number> = { buyBox: 4, lowest: 3, floor: 2, noBuyBox: 1, other: 0 };
+    const moveRank: Record<Move, number> = { raised: 2, cut: 1, held: 0 };
+    const byAsin = new Map<string, { pos: Pos; move: Move }>();
+
+    for (const log of logs ?? []) {
+      const asin = asinOf.get(String(log.product_id));
+      if (!asin) continue;
+      const ctx = (log.context ?? {}) as {
+        buyBoxPrice?: unknown;
+        bestOfferPrice?: unknown;
+        skipNoBuyBox?: boolean;
+        bounds?: { minPrice?: unknown };
+      };
+      const cur = num(log.next_price) ?? num(log.prev_price);
+      const prev = num(log.prev_price);
+      const next = num(log.next_price);
+      const minP = num(ctx.bounds?.minPrice);
+      let pos: Pos = 'other';
+      if (ctx.skipNoBuyBox) pos = 'noBuyBox';
+      else if (near(cur, num(ctx.buyBoxPrice))) pos = 'buyBox';
+      else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
+      else if (minP != null && cur != null && cur <= minP + 0.02) pos = 'floor';
+      let move: Move = 'held';
+      if (prev != null && next != null && Math.round(next * 100) !== Math.round(prev * 100)) {
+        move = next > prev ? 'raised' : 'cut';
+      }
+      const existing = byAsin.get(asin);
+      if (!existing) byAsin.set(asin, { pos, move });
+      else {
+        if (posRank[pos] > posRank[existing.pos]) existing.pos = pos;
+        if (moveRank[move] > moveRank[existing.move]) existing.move = move;
+      }
+    }
+
+    for (const asin of new Set(asinOf.values())) {
+      const stat = byAsin.get(asin) ?? { pos: 'other' as Pos, move: 'held' as Move };
+      if (stat.pos === 'buyBox') summary.buyBox += 1;
+      else if (stat.pos === 'lowest') summary.lowestOffer += 1;
+      else if (stat.pos === 'floor') summary.onMinimum += 1;
+      else if (stat.pos === 'noBuyBox') summary.noBuyBox += 1;
+      if (stat.move === 'raised') summary.raised += 1;
+      else if (stat.move === 'cut') summary.cut += 1;
+      else summary.held += 1;
+    }
+    return summary;
+  }
+
   async listLogs(orgId: string, productId?: string, limit = 200) {
     const take = Math.min(500, Math.max(1, Number(limit) || 200));
     const pid = productId?.trim();
