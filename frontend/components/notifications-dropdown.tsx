@@ -109,7 +109,7 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
   return (
     <div
       ref={notificationsRef}
-      className="relative flex min-w-0 shrink items-center gap-2"
+      className="relative flex shrink-0 items-center gap-2"
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
     >
@@ -167,16 +167,18 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
                 />
               )}
             </span>
-            <span className="hidden md:flex md:items-center md:gap-2">
-              {(hasNotifications && flashingDismissed) || !hasNotifications ? (
-                <span
-                  className={`inline-flex h-2 w-2 shrink-0 rounded-full ${hasNotifications ? "bg-amber-500" : "bg-[var(--muted-foreground)]"}`}
-                  aria-hidden
-                />
-              ) : null}
+            <span className="flex items-center gap-2">
               <span
-                className={`truncate text-sm font-medium ${
-                  hasNotifications && !flashingDismissed ? "notification-flash text-amber-700 dark:text-amber-300" : ""
+                className={`inline-flex h-2 w-2 shrink-0 rounded-full ${
+                  hasNotifications
+                    ? "notification-flash bg-amber-500 ring-2 ring-amber-500/30"
+                    : "bg-[var(--muted-foreground)]"
+                }`}
+                aria-hidden
+              />
+              <span
+                className={`whitespace-nowrap text-sm font-medium ${
+                  hasNotifications ? "notification-flash text-amber-700 dark:text-amber-300" : ""
                 }`}
               >
                 Notifications
