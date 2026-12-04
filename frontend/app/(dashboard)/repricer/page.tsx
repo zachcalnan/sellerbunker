@@ -13,6 +13,9 @@ type CandidateSku = {
   totalQty: number;
   /** Fulfillable / sellable quantity when synced from Amazon */
   availableQty?: number;
+  inboundQty?: number;
+  reservedQty?: number;
+  issueQty?: number;
   activeUnits30d: number;
   currentListedPrice: number | null;
   currentListedPriceUpdatedAt: string | null;
@@ -390,6 +393,21 @@ function ruleFormToPayload(r: RuleForm, durationDays: string) {
     cooldownMinutes: clampNum(r.cooldownMinutes),
     smartDelayEnabled: Boolean(r.smartDelayEnabled),
   };
+}
+
+function stockLabel(c: CandidateSku): string {
+  const available = Number(c.availableQty ?? 0);
+  if (available > 0) return `Available to sell ${available}`;
+  const parts: string[] = [];
+  const inbound = Number(c.inboundQty ?? 0);
+  const reserved = Number(c.reservedQty ?? 0);
+  const issue = Number(c.issueQty ?? 0);
+  if (inbound > 0) parts.push(`${inbound} inbound`);
+  if (reserved > 0) parts.push(`${reserved} reserved`);
+  if (issue > 0) parts.push(`${issue} unsellable`);
+  if (parts.length > 0) return `None to sell · ${parts.join(", ")}`;
+  if (c.totalQty > 0) return `None to sell · ${c.totalQty} on Amazon`;
+  return "Out of stock";
 }
 
 export default function RepricerPage() {
@@ -1779,11 +1797,7 @@ export default function RepricerPage() {
                             </span>
                           )}
                           <span className="select-none text-xs text-[var(--muted-foreground)]">
-                            {c.availableQty != null && c.availableQty > 0
-                              ? `Available ${c.availableQty}`
-                              : c.totalQty > 0
-                                ? `In stock ${c.totalQty} (0 available)`
-                                : "Out of stock"}
+                            {stockLabel(c)}
                           </span>
                           <span className="select-none text-xs text-[var(--muted-foreground)]">
                             Sales (30d) {c.activeUnits30d}

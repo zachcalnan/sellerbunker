@@ -149,7 +149,15 @@ export class RepricerService {
         estimatedReferralFeePerUnit: true,
         estimatedFbaFeePerUnit: true,
         estimatedDigitalServiceFeePerUnit: true,
-        inventory: { select: { totalQty: true, availableQty: true } },
+        inventory: {
+          select: {
+            totalQty: true,
+            availableQty: true,
+            inboundQty: true,
+            reservedQty: true,
+            issueQty: true,
+          },
+        },
       },
     });
 
@@ -171,6 +179,9 @@ export class RepricerService {
       .map((p) => {
         const totalQty = Number((p as any)?.inventory?.totalQty ?? 0);
         const availableQty = Number((p as any)?.inventory?.availableQty ?? 0);
+        const inboundQty = Number((p as any)?.inventory?.inboundQty ?? 0);
+        const reservedQty = Number((p as any)?.inventory?.reservedQty ?? 0);
+        const issueQty = Number((p as any)?.inventory?.issueQty ?? 0);
         const activeUnits30d = unitsByProductId.get(p.id) ?? 0;
         const rollup =
           p.estimatedAmazonFeePerUnit != null ? Number(p.estimatedAmazonFeePerUnit) : null;
@@ -221,6 +232,9 @@ export class RepricerService {
           imageUrl: p.imageUrl ?? null,
           totalQty: Number.isFinite(totalQty) ? totalQty : 0,
           availableQty: Number.isFinite(availableQty) ? availableQty : 0,
+          inboundQty: Number.isFinite(inboundQty) ? inboundQty : 0,
+          reservedQty: Number.isFinite(reservedQty) ? reservedQty : 0,
+          issueQty: Number.isFinite(issueQty) ? issueQty : 0,
           activeUnits30d,
           currentListedPrice: p.currentListedPrice != null ? Number(p.currentListedPrice) : null,
           currentListedPriceUpdatedAt: (p as any).currentListedPriceUpdatedAt ?? null,
