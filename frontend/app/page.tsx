@@ -651,7 +651,7 @@ function HeroDashboardMock() {
                 </svg>
               </span>
               <span className="truncate text-[8px] font-medium sm:text-[9px] md:text-[10px]">
-                <span className="hidden lg:inline">Notifications — Click for details</span>
+                <span className="hidden lg:inline">Notifications</span>
                 <span className="lg:hidden">Alerts</span>
               </span>
             </button>

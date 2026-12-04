@@ -139,7 +139,7 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
           }
         }}
         className="relative flex min-w-0 shrink cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--foreground)]/5 md:px-3"
-        aria-label={hasNotifications ? "Notifications — Click for details" : "Notifications"}
+        aria-label="Notifications"
         aria-expanded={notificationsOpen}
       >
         {iconOnly ? (
@@ -174,8 +174,12 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
                   aria-hidden
                 />
               ) : null}
-              <span className="truncate text-sm font-medium">
-                Notifications{hasNotifications ? " — Click for details" : ""}
+              <span
+                className={`truncate text-sm font-medium ${
+                  hasNotifications && !flashingDismissed ? "notification-flash text-amber-700 dark:text-amber-300" : ""
+                }`}
+              >
+                Notifications
               </span>
             </span>
           </>
