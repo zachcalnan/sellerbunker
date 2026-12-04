@@ -320,6 +320,7 @@ export class RepricerService {
     `);
     const winners = new Set<string>();
     for (const log of logs ?? []) {
+      const ctx = (log.context ?? {}) as { weOwnBuyBox?: boolean };
       if (ctx.weOwnBuyBox === true) {
         winners.add(String(log.product_id));
       }
