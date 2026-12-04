@@ -117,32 +117,29 @@ function titleCaseStatus(code: string): string {
     .join(' ');
 }
 
+/** Still in transit this long after send, with no delivery, counts as late. */
+export const FBA_SHIPMENT_LATE_AFTER_DAYS = 14;
+
 /**
- * Delayed when still in transit/shipped and Amazon's delivery date (or a
- * soft expected window from pickup) is in the past.
+ * Late only when the shipment was sent at least two weeks ago and has not arrived.
  */
 export function isFbaShipmentDelayed(args: {
   shipmentStatus: string | null | undefined;
   deliveryDate?: Date | string | null;
   pickupDate?: Date | string | null;
+  unitsReceived?: number | null;
   now?: Date;
 }): boolean {
   const code = normalizeFbaShipmentStatus(args.shipmentStatus);
   if (!FBA_SHIPMENT_IN_FLIGHT_STATUSES.has(code)) return false;
+  if ((args.unitsReceived ?? 0) > 0) return false;
+  if (toDate(args.deliveryDate)) return false;
 
+  const sent = toDate(args.pickupDate);
+  if (!sent) return false;
   const now = args.now ?? new Date();
-  const delivery = toDate(args.deliveryDate);
-  if (delivery && delivery.getTime() < now.getTime() - 12 * 60 * 60 * 1000) {
-    return true;
-  }
-  // Soft fallback: 10+ days after pickup with no delivery date and still in flight.
-  const pickup = toDate(args.pickupDate);
-  if (!delivery && pickup) {
-    const days =
-      (now.getTime() - pickup.getTime()) / (24 * 60 * 60 * 1000);
-    if (days >= 10) return true;
-  }
-  return false;
+  const days = (now.getTime() - sent.getTime()) / (24 * 60 * 60 * 1000);
+  return days >= FBA_SHIPMENT_LATE_AFTER_DAYS;
 }
 
 /**

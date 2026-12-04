@@ -328,7 +328,7 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-                          Late / missing shipment
+                          Not arrived after 2 weeks
                         </p>
                         <p className="mt-1 text-sm text-[var(--foreground)]">
                           <span className="font-semibold tabular-nums">{s.missingUnits}</span>

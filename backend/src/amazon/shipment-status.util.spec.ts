@@ -49,19 +49,28 @@ describe('shipment-status.util', () => {
     expect(closed.label).toBe('Available');
   });
 
-  it('flags delayed in-transit past delivery date', () => {
+  it('flags in-transit only after two weeks from send with no arrival', () => {
     expect(
       isFbaShipmentDelayed({
         shipmentStatus: 'IN_TRANSIT',
-        deliveryDate: '2026-09-01T00:00:00.000Z',
-        now: new Date('2026-09-20T00:00:00.000Z'),
+        pickupDate: '2026-09-01T00:00:00.000Z',
+        now: new Date('2026-09-16T00:00:00.000Z'),
       }),
     ).toBe(true);
 
     expect(
       isFbaShipmentDelayed({
-        shipmentStatus: 'CHECKED_IN',
-        deliveryDate: '2026-09-01T00:00:00.000Z',
+        shipmentStatus: 'SHIPPED',
+        pickupDate: '2026-09-14T00:00:00.000Z',
+        now: new Date('2026-09-16T00:00:00.000Z'),
+      }),
+    ).toBe(false);
+
+    expect(
+      isFbaShipmentDelayed({
+        shipmentStatus: 'IN_TRANSIT',
+        pickupDate: '2026-09-01T00:00:00.000Z',
+        deliveryDate: '2026-09-10T00:00:00.000Z',
         now: new Date('2026-09-20T00:00:00.000Z'),
       }),
     ).toBe(false);

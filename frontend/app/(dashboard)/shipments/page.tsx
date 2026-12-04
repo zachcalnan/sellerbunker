@@ -238,16 +238,12 @@ function reimbursementClaimNote(row: ShipmentRow): string {
 function rowIsDelayed(row: ShipmentRow, code: string): boolean {
   if (typeof row.isDelayed === "boolean") return row.isDelayed;
   if (code !== "SHIPPED" && code !== "IN_TRANSIT") return false;
-  const now = Date.now();
-  if (row.deliveryDate) {
-    const delivery = new Date(row.deliveryDate).getTime();
-    if (!Number.isNaN(delivery) && delivery < now - 12 * 60 * 60 * 1000) return true;
-  }
-  if (!row.deliveryDate && row.pickupDate) {
-    const pickup = new Date(row.pickupDate).getTime();
-    if (!Number.isNaN(pickup) && (now - pickup) / (24 * 60 * 60 * 1000) >= 10) return true;
-  }
-  return false;
+  if ((row.unitsReceived || 0) > 0 || row.deliveryDate) return false;
+  const sent = row.pickupDate || row.createdDate;
+  if (!sent) return false;
+  const pickup = new Date(sent).getTime();
+  if (Number.isNaN(pickup)) return false;
+  return (Date.now() - pickup) / (24 * 60 * 60 * 1000) >= 14;
 }
 
 function ShipmentStatus({ row }: { row: ShipmentRow }) {

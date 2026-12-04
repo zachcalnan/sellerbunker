@@ -13003,7 +13003,8 @@ export class AmazonService {
     const delayed = isFbaShipmentDelayed({
       shipmentStatus: s.shipmentStatus,
       deliveryDate: s.deliveryDate,
-      pickupDate: s.pickupDate,
+      pickupDate: s.pickupDate ?? s.createdDate,
+      unitsReceived: s.unitsReceived,
     });
     const awaitingCheckIn = isFbaShipmentAwaitingCheckIn({
       shipmentStatus: s.shipmentStatus,
@@ -13347,10 +13348,13 @@ export class AmazonService {
       select: {
         shipmentId: true,
         shipmentName: true,
+        shipmentStatus: true,
         unitsMissing: true,
         unitsSent: true,
+        unitsReceived: true,
         pickupDate: true,
         createdDate: true,
+        deliveryDate: true,
         updatedAt: true,
         _count: { select: { itemLines: true } },
       },
@@ -13364,7 +13368,16 @@ export class AmazonService {
       }
     }
     const rows = [...byId.values()];
-    const shipments = rows.map((r) => {
+    const shipments = rows
+      .filter((r) =>
+        isFbaShipmentDelayed({
+          shipmentStatus: r.shipmentStatus,
+          pickupDate: r.pickupDate ?? r.createdDate,
+          deliveryDate: r.deliveryDate,
+          unitsReceived: r.unitsReceived,
+        }),
+      )
+      .map((r) => {
       const sentDate =
         (r.pickupDate ?? r.createdDate)?.toISOString().slice(0, 10) ?? null;
       return {
@@ -14305,6 +14318,8 @@ export class AmazonService {
             shipmentStatus: true,
             deliveryDate: true,
             pickupDate: true,
+            createdDate: true,
+            unitsReceived: true,
           },
           take: 200,
         });
@@ -14313,7 +14328,8 @@ export class AmazonService {
             isFbaShipmentDelayed({
               shipmentStatus: s.shipmentStatus,
               deliveryDate: s.deliveryDate,
-              pickupDate: s.pickupDate,
+              pickupDate: s.pickupDate ?? s.createdDate,
+              unitsReceived: s.unitsReceived,
             })
           ) {
             void this.notifyShipmentDelayedPush(orgId, {
