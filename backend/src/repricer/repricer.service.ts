@@ -6,6 +6,7 @@ import { AmazonSpApiClient, SpApiCredentials } from '../amazon/sp-api.client';
 import { KeepaClient } from '../amazon/keepa.client';
 import { marketplaceIdToKeepaDomain } from '../amazon/keepa-deal-check.util';
 import { summarizeKeepaProduct } from '../amazon/keepa-product-summary.util';
+import { applyPriceWalkUp, walkUpCeiling, walkUpKeepaMultiple } from './repricer-walk-up';
 import { cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
 import { decideSmart, q4Multiplier, smartCeiling, toggleSmartRule } from './repricer-smart';
 import { AmazonService } from '../amazon/amazon.service';
@@ -3310,7 +3311,7 @@ export class RepricerService {
               sold / 30 * q4;
             const cover = daily > 0 ? stock / daily : null;
             const decision = decideSmart({
-              current,
+              current: Number(current),
               normalTarget: proposed,
               protectedFloor: floor,
               ceiling,
@@ -3467,7 +3468,7 @@ export class RepricerService {
           }
         } else {
           message = shadowOnly
-            ? `Hypothetical price unchanged at ${current.toFixed(2)} (no Amazon stock — listing not changed).`
+            ? `Hypothetical price unchanged at ${Number(current).toFixed(2)} (no Amazon stock — listing not changed).`
             : 'No change: current price already satisfies rules/bounds.';
           nextPrice = current;
           if (shadowOnly && p?.id) {
