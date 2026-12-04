@@ -320,11 +320,7 @@ export class RepricerService {
     `);
     const winners = new Set<string>();
     for (const log of logs ?? []) {
-      const ctx = (log.context ?? {}) as { buyBoxPrice?: unknown; skipNoBuyBox?: boolean };
-      if (ctx.skipNoBuyBox) continue;
-      const cur = this.money(log.next_price) ?? this.money(log.prev_price);
-      const buy = this.money(ctx.buyBoxPrice);
-      if (cur != null && buy != null && Math.abs(cur - buy) <= 0.02) {
+      if (ctx.weOwnBuyBox === true) {
         winners.add(String(log.product_id));
       }
     }
@@ -1314,6 +1310,7 @@ export class RepricerService {
         buyBoxPrice?: unknown;
         bestOfferPrice?: unknown;
         skipNoBuyBox?: boolean;
+        weOwnBuyBox?: boolean;
         bounds?: { minPrice?: unknown };
       };
       const cur = num(log.next_price) ?? num(log.prev_price);
@@ -1321,8 +1318,8 @@ export class RepricerService {
       const next = num(log.next_price);
       const minP = num(ctx.bounds?.minPrice);
       let pos: Pos = 'other';
-      if (ctx.skipNoBuyBox) pos = 'noBuyBox';
-      else if (near(cur, num(ctx.buyBoxPrice))) pos = 'buyBox';
+      if (ctx.weOwnBuyBox === true) pos = 'buyBox';
+      else if (ctx.skipNoBuyBox) pos = 'noBuyBox';
       else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
       else if (minP != null && cur != null && cur <= minP + 0.02) pos = 'floor';
       let move: Move = 'held';
@@ -2140,6 +2137,7 @@ export class RepricerService {
     bestOffer: number | null;
     nextBestOffer: number | null;
     buyBoxIsFba: boolean | null;
+    weOwnBuyBox: boolean;
     hadOffers: boolean;
     keptCount: number;
   } {
@@ -2180,11 +2178,11 @@ export class RepricerService {
 
     // Fulfillment of the *actual* current buy box winner (before filtering) — for onlyWhenBuyBoxFba.
     let buyBoxIsFba: boolean | null = null;
+    let weOwnBuyBox = false;
     for (const o of offers) {
-      if (isBuyBoxWinner(o)) {
-        buyBoxIsFba = isFba(o);
-        break;
-      }
+      if (!isBuyBoxWinner(o)) continue;
+      if (buyBoxIsFba == null) buyBoxIsFba = isFba(o);
+      if (ownId && sellerOf(o) === ownId) weOwnBuyBox = true;
     }
 
     const kept: { price: number; isBuyBoxWinner: boolean }[] = [];
@@ -2224,6 +2222,7 @@ export class RepricerService {
       bestOffer,
       nextBestOffer,
       buyBoxIsFba,
+      weOwnBuyBox,
       hadOffers: offers.length > 0,
       keptCount: kept.length,
     };
@@ -2810,6 +2809,7 @@ export class RepricerService {
       let walkedUp = false;
       let walkArm = false;
       let buyBoxPrice: number | null = null;
+      let weOwnBuyBox = false;
       let bestOfferPrice: number | null = null;
       let refPrice: number | null = null;
       let skipNoBuyBox = false;
@@ -2869,6 +2869,7 @@ export class RepricerService {
                 minSellerRatingCount,
               });
               if (ot.hadOffers) {
+                weOwnBuyBox = ot.weOwnBuyBox;
                 if (onlyWhenBuyBoxFba && ot.buyBoxIsFba === false) {
                   skipNoBuyBox = true;
                   skipMessageOverride =
@@ -3299,6 +3300,7 @@ export class RepricerService {
         strategy,
         priceReference: priceRef,
         buyBoxPrice,
+        weOwnBuyBox,
         bestOfferPrice,
         refPrice,
         minProfit,
