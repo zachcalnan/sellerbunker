@@ -16,6 +16,8 @@ type CandidateSku = {
   inboundQty?: number;
   reservedQty?: number;
   issueQty?: number;
+  /** Latest repricer pass had our price on the buy box. */
+  ownsBuyBox?: boolean;
   activeUnits30d: number;
   currentListedPrice: number | null;
   currentListedPriceUpdatedAt: string | null;
@@ -1850,6 +1852,14 @@ export default function RepricerPage() {
                           {assigned?.ruleSetName ? (
                             <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-600/30 dark:text-emerald-300">
                               {assigned.ruleSetName}
+                            </span>
+                          ) : null}
+                          {c.ownsBuyBox ? (
+                            <span
+                              className="inline-flex shrink-0 items-center rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-black"
+                              title="You have the buy box"
+                            >
+                              BB
                             </span>
                           ) : null}
                           {assigned?.minListPrice != null && assigned.minListPrice > 0 ? (

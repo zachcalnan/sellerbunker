@@ -291,7 +291,7 @@ export class RepricerService {
     const rawPs = Math.floor(Number(opts?.pageSize) || 25);
     const pageSize = Math.min(100, Math.max(5, Number.isFinite(rawPs) ? rawPs : 25));
     const start = (page - 1) * pageSize;
-    const items = list.slice(start, start + pageSize);
+    const items = await this.markBuyBoxWinners(orgId, list.slice(start, start + pageSize));
 
     const build =
       (process.env.RENDER_GIT_COMMIT ?? '').trim() ||
@@ -299,6 +299,41 @@ export class RepricerService {
       (process.env.GIT_COMMIT_SHA ?? '').trim() ||
       'unknown';
     return { meta: { build }, items, total, page, pageSize };
+  }
+
+  /** Latest repricer pass: our price is the buy box. */
+  private async markBuyBoxWinners<T extends { productId: string }>(
+    orgId: string,
+    items: T[],
+  ): Promise<Array<T & { ownsBuyBox: boolean }>> {
+    if (!items.length) return items.map((item) => ({ ...item, ownsBuyBox: false }));
+    const ids = items.map((item) => item.productId);
+    const logs = await this.prisma.$queryRaw<
+      Array<{ product_id: string; prev_price: unknown; next_price: unknown; context: unknown }>
+    >(Prisma.sql`
+      SELECT DISTINCT ON ("product_id")
+        "product_id", "prev_price", "next_price", "context"
+      FROM "repricer_logs"
+      WHERE "org_id" = ${orgId}
+        AND "product_id" IN (${Prisma.join(ids)})
+      ORDER BY "product_id", "created_at" DESC
+    `);
+    const winners = new Set<string>();
+    for (const log of logs ?? []) {
+      const ctx = (log.context ?? {}) as { buyBoxPrice?: unknown; skipNoBuyBox?: boolean };
+      if (ctx.skipNoBuyBox) continue;
+      const cur = this.money(log.next_price) ?? this.money(log.prev_price);
+      const buy = this.money(ctx.buyBoxPrice);
+      if (cur != null && buy != null && Math.abs(cur - buy) <= 0.02) {
+        winners.add(String(log.product_id));
+      }
+    }
+    return items.map((item) => ({ ...item, ownsBuyBox: winners.has(item.productId) }));
+  }
+
+  private money(v: unknown): number | null {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
   }
 
   async getSelectedSkus(orgId: string) {
