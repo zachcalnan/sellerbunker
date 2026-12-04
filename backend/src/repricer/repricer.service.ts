@@ -3267,8 +3267,6 @@ export class RepricerService {
           }
         }
 
-        }
-
         if (cogsFrozen(cost, current)) {
           nextPrice = current;
           gateReason = 'cogs_freeze';
