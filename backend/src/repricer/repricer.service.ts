@@ -6,7 +6,8 @@ import { AmazonSpApiClient, SpApiCredentials } from '../amazon/sp-api.client';
 import { KeepaClient } from '../amazon/keepa.client';
 import { marketplaceIdToKeepaDomain } from '../amazon/keepa-deal-check.util';
 import { summarizeKeepaProduct } from '../amazon/keepa-product-summary.util';
-import { applyPriceWalkUp, walkUpCeiling, walkUpKeepaMultiple } from './repricer-walk-up';
+import { cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
+import { decideSmart, q4Multiplier, smartCeiling, toggleSmartRule } from './repricer-smart';
 import { AmazonService } from '../amazon/amazon.service';
 import {
   isListingsGetRetryableError,
@@ -305,8 +306,8 @@ export class RepricerService {
   private async markBuyBoxWinners<T extends { productId: string }>(
     orgId: string,
     items: T[],
-  ): Promise<Array<T & { ownsBuyBox: boolean }>> {
-    if (!items.length) return items.map((item) => ({ ...item, ownsBuyBox: false }));
+  ): Promise<Array<T & { ownsBuyBox: boolean; lastDecision: string | null }>> {
+    if (!items.length) return items.map((item) => ({ ...item, ownsBuyBox: false, lastDecision: null }));
     const ids = items.map((item) => item.productId);
     const logs = await this.prisma.$queryRaw<
       Array<{ product_id: string; prev_price: unknown; next_price: unknown; context: unknown }>
@@ -319,13 +320,17 @@ export class RepricerService {
       ORDER BY "product_id", "created_at" DESC
     `);
     const winners = new Set<string>();
+    const reasons = new Map<string, string>();
     for (const log of logs ?? []) {
-      const ctx = (log.context ?? {}) as { weOwnBuyBox?: boolean };
-      if (ctx.weOwnBuyBox === true) {
-        winners.add(String(log.product_id));
-      }
+      const ctx = (log.context ?? {}) as { weOwnBuyBox?: boolean; gateReason?: string };
+      if (ctx.weOwnBuyBox === true) winners.add(String(log.product_id));
+      if (ctx.gateReason) reasons.set(String(log.product_id), String(ctx.gateReason));
     }
-    return items.map((item) => ({ ...item, ownsBuyBox: winners.has(item.productId) }));
+    return items.map((item) => ({
+      ...item,
+      ownsBuyBox: winners.has(item.productId),
+      lastDecision: reasons.get(item.productId) ?? null,
+    }));
   }
 
   private money(v: unknown): number | null {
@@ -2063,6 +2068,12 @@ export class RepricerService {
       if (Array.isArray(compArr)) {
         for (const c of compArr) {
           const price = c?.Price ?? c?.price;
+          const belongs =
+            c?.belongsToRequester === true ||
+            c?.BelongsToRequester === true ||
+            price?.belongsToRequester === true ||
+            price?.BelongsToRequester === true;
+          if (belongs) continue;
           const lp = price?.ListingPrice ?? price?.listingPrice;
           const amt = extractAmount(lp);
           if (amt != null && amt > 0) competitiveAmounts.push(amt);
@@ -2380,6 +2391,102 @@ export class RepricerService {
         `Amazon Listings PATCH issues for SKU ${sku} (price likely unchanged on Amazon until resolved): ${fatal.join(' | ')}`,
       );
     }
+  }
+
+  private async readSmartSnapshot(orgId: string, product: any, marketplaceId: string) {
+    const productId = String(product?.id ?? '');
+    if (!productId) return null;
+    const existing = await (this.prisma as any).repricerMarketSnapshot.findFirst({
+      where: { orgId, productId },
+    });
+    const age = existing?.refreshedAt ? Date.now() - new Date(existing.refreshedAt).getTime() : Infinity;
+    if (existing && age < 20 * 60 * 60 * 1000) return existing;
+    const asin = String(product?.asin ?? '').trim();
+    if (!asin || !this.keepa.isConfigured()) return existing ?? null;
+    try {
+      const domainId = marketplaceIdToKeepaDomain(marketplaceId);
+      const res = await this.keepa.fetchProduct({ asin, domainId, days: 90, statsDays: 90 });
+      const item = (res.products ?? [])[0];
+      if (!item) return existing ?? null;
+      const summary = summarizeKeepaProduct(item, domainId);
+      const data = {
+        estMonthlySales: summary.monthlySold,
+        keepaAvg90Price: summary.buyBox.avg90 ?? summary.new.avg90,
+        buyBoxPrice: summary.buyBox.current,
+        fbaOfferCount: summary.offerCount,
+        ourStock:
+          Number(product?.inventory?.totalQty ?? 0) + Number(product?.inventory?.inboundQty ?? 0),
+        refreshedAt: new Date(),
+      };
+      this.logger.log(
+        `Smart snapshot ${asin} tokensLeft=${res.tokensLeft ?? '?'} tokensUsed=${res.tokensConsumed ?? '?'}`,
+      );
+      return (this.prisma as any).repricerMarketSnapshot.upsert({
+        where: { orgId_productId: { orgId, productId } },
+        create: { orgId, productId, ...data },
+        update: data,
+      });
+    } catch (e) {
+      this.logger.warn(
+        `Smart snapshot skipped for ${asin}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return existing ?? null;
+    }
+  }
+
+  async setSmartRepricing(orgId: string, productId: string, enabled: boolean) {
+    const pid = productId.trim();
+    if (!pid) throw new BadRequestException('productId is required');
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const product = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
+      select: { id: true, asin: true },
+    });
+    if (!product) throw new BadRequestException('SKU is not available for your organization');
+    let smart = await (this.prisma as any).repricerRuleSet.findFirst({
+      where: { orgId, name: 'Smart Repricing' },
+    });
+    if (!smart) {
+      smart = await (this.prisma as any).repricerRuleSet.create({
+        data: {
+          orgId,
+          name: 'Smart Repricing',
+          isActive: false,
+          rule1Strategy: 'smart_repricing',
+          rule1MinRoiPct: 15,
+          rule1PriceReference: 'buy_box',
+          minProfitBuffer: 2,
+          smartStepUpPct: 3,
+          smartMaxDropPct: 3,
+          smartQ4Multiplier: 1.5,
+        },
+      });
+    }
+    const row = await (this.prisma as any).repricerSelectedSku.findUnique({
+      where: { orgId_productId: { orgId, productId: pid } },
+    });
+    const next = toggleSmartRule({
+      enabled,
+      currentRuleId: row?.ruleSetId ?? null,
+      previousRuleId: row?.previousRuleSetId ?? null,
+      smartRuleId: String(smart.id),
+    });
+    await (this.prisma as any).repricerSelectedSku.upsert({
+      where: { orgId_productId: { orgId, productId: pid } },
+      create: {
+        orgId,
+        productId: pid,
+        ruleSetId: next.ruleSetId,
+        previousRuleSetId: next.previousRuleId,
+        enabled: true,
+      },
+      update: {
+        ruleSetId: next.ruleSetId,
+        previousRuleSetId: next.previousRuleId,
+        enabled: true,
+      },
+    });
+    return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
   }
 
   /** Cached Keepa 90-day buy box average. Refreshed at most daily, and only when a step is due. */
@@ -3156,6 +3263,88 @@ export class RepricerService {
             nextPrice = current;
           } else {
             gateReason = gateReason ?? 'fee_floor_raise';
+          }
+        }
+
+        }
+
+        if (cogsFrozen(cost, current)) {
+          nextPrice = current;
+          gateReason = 'cogs_freeze';
+          message = 'No change: COGS missing or not believable, so the price is frozen.';
+        } else if (current != null && Number.isFinite(current)) {
+          const buffer =
+            preset.minProfitBuffer != null && Number(preset.minProfitBuffer) > 0
+              ? Number(preset.minProfitBuffer)
+              : 2;
+          const floor = protectedFloor({
+            cost,
+            feeModel: boundsFeeModel,
+            flatFee: fee,
+            skuMin: minListPriceRule,
+            minRoiPct,
+            minProfit,
+            buffer,
+          });
+          let proposed = nextPrice;
+          if (strategy === 'smart_repricing' && floor != null) {
+            const snap = await this.readSmartSnapshot(orgId, p, marketplaceId);
+            const keepaAvg = snap?.keepaAvg90Price != null ? Number(snap.keepaAvg90Price) : null;
+            const ceiling = smartCeiling(
+              maxListPriceRule != null && Number.isFinite(maxListPriceRule) ? maxListPriceRule : null,
+              keepaAvg,
+            );
+            const month = new Date().getUTCMonth() + 1;
+            const q4 = q4Multiplier(
+              month,
+              preset.smartQ4Multiplier != null ? Number(preset.smartQ4Multiplier) : 1.5,
+            );
+            const daysLeft = preset.smartSellBy
+              ? Math.ceil((new Date(preset.smartSellBy).getTime() - Date.now()) / 86_400_000)
+              : month === 12
+                ? Math.ceil((Date.UTC(new Date().getUTCFullYear(), 11, 20) - Date.now()) / 86_400_000)
+                : null;
+            const stock = Number((p as any)?.inventory?.totalQty ?? 0);
+            const sold = Number(snap?.ourUnitsSold30d ?? 0);
+            const daily =
+              sold / 30 * q4;
+            const cover = daily > 0 ? stock / daily : null;
+            const decision = decideSmart({
+              current,
+              normalTarget: proposed,
+              protectedFloor: floor,
+              ceiling,
+              weOwnBuyBox,
+              offerCount: snap?.fbaOfferCount != null ? Number(snap.fbaOfferCount) : null,
+              offersWithin2Pct: null,
+              offersWithin5Pct: snap?.offersWithin5Pct != null ? Number(snap.offersWithin5Pct) : null,
+              estMonthlySales: snap?.estMonthlySales != null ? Number(snap.estMonthlySales) : null,
+              daysOfCover: cover,
+              daysLeft,
+              hoursSinceRaise: (row as any).priceWalkUpAt
+                ? (Date.now() - new Date((row as any).priceWalkUpAt).getTime()) / 3_600_000
+                : null,
+              salesFellByHalf: false,
+              stepUpPct: preset.smartStepUpPct != null ? Number(preset.smartStepUpPct) : 3,
+              hasSnapshot: snap != null,
+            });
+            proposed = decision.price;
+            gateReason = decision.reason;
+          }
+          const guarded = enforceProtection({
+            current,
+            proposed,
+            floor,
+            maxDropPct: preset.smartMaxDropPct != null ? Number(preset.smartMaxDropPct) : 3,
+            inCooldown,
+          });
+          if (guarded.price == null) {
+            nextPrice = current;
+            gateReason = 'blocked_below_floor';
+            message = 'No change: price blocked because it would go under the protected floor.';
+          } else {
+            nextPrice = guarded.price;
+            if (guarded.reason) gateReason = guarded.reason;
           }
         }
 

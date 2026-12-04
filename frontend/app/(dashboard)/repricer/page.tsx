@@ -18,6 +18,7 @@ type CandidateSku = {
   issueQty?: number;
   /** Latest repricer pass had our price on the buy box. */
   ownsBuyBox?: boolean;
+  lastDecision?: string | null;
   activeUnits30d: number;
   currentListedPrice: number | null;
   currentListedPriceUpdatedAt: string | null;
@@ -428,6 +429,7 @@ export default function RepricerPage() {
   // Assigned rules for SKUs (from backend /selected); used to show "Pricing rule: X" on rows.
   const [assignments, setAssignments] = useState<SelectedSku[]>([]);
   const [query, setQuery] = useState("");
+  const [smartOnly, setSmartOnly] = useState(false);
 
   const [ruleLibrary, setRuleLibrary] = useState<{
     presets: RulePresetApi[];
@@ -936,6 +938,30 @@ export default function RepricerPage() {
       }
     },
     [minDraft, assignments, authHeaders, baseUrl, load],
+  );
+
+  const toggleSmart = useCallback(
+    async (productId: string, enabled: boolean) => {
+      setErr(null);
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(`${baseUrl}/api/repricer/smart`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, enabled }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          selected?: SelectedSku[];
+        };
+        if (!res.ok) throw new Error(data?.message ?? "Could not update Smart Repricing");
+        if (Array.isArray(data.selected)) setAssignments(data.selected);
+        await loadRuleLibrary();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not update Smart Repricing");
+      }
+    },
+    [authHeaders, baseUrl, loadRuleLibrary],
   );
 
   const assignSelectedToPreset = useCallback(
@@ -1734,6 +1760,15 @@ export default function RepricerPage() {
               placeholder="Search SKU / ASIN / title"
               className="w-full max-w-sm rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:ring-2 focus:ring-sb-accent/40"
             />
+            <label className="flex items-center gap-2 text-xs font-semibold text-[var(--muted-foreground)]">
+              <input
+                type="checkbox"
+                checked={smartOnly}
+                onChange={(e) => setSmartOnly(e.target.checked)}
+                className="h-4 w-4 accent-[var(--sb-accent)]"
+              />
+              Smart Repricing only
+            </label>
           </div>
 
           {loading ? (
@@ -1742,7 +1777,12 @@ export default function RepricerPage() {
             </div>
           ) : (
             <div className="mt-4 grid grid-cols-1 gap-2">
-              {candidates.map((c) => {
+              {(smartOnly
+                ? candidates.filter(
+                    (c) => assignmentsByProductId.get(c.productId)?.ruleSetName === "Smart Repricing",
+                  )
+                : candidates
+              ).map((c) => {
                 const isSel = selectedIds.has(c.productId);
                 const isPinned = pinnedProductId === c.productId;
                 const assigned = assignmentsByProductId.get(c.productId);
@@ -1852,6 +1892,14 @@ export default function RepricerPage() {
                           {assigned?.ruleSetName ? (
                             <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-600/30 dark:text-emerald-300">
                               {assigned.ruleSetName}
+                            </span>
+                          ) : null}
+                          {assigned?.ruleSetName === "Smart Repricing" ? (
+                            <span
+                              className="inline-flex shrink-0 items-center rounded-full bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-800 ring-1 ring-violet-500/40 dark:text-violet-200"
+                              title={c.lastDecision ? `Last decision: ${c.lastDecision}` : "Smart Repricing is live"}
+                            >
+                              Smart Repricing
                             </span>
                           ) : null}
                           {c.ownsBuyBox ? (
@@ -1996,6 +2044,20 @@ export default function RepricerPage() {
                         <span className="text-[10px] text-[var(--muted-foreground)]">
                           Repricer will not list this SKU below this price.
                         </span>
+                        <button
+                          type="button"
+                          className="rounded-lg border border-violet-500/40 px-3 py-1 text-xs font-semibold text-violet-200"
+                          onClick={() =>
+                            void toggleSmart(
+                              c.productId,
+                              assigned?.ruleSetName !== "Smart Repricing",
+                            )
+                          }
+                        >
+                          {assigned?.ruleSetName === "Smart Repricing"
+                            ? "Turn off Smart Repricing"
+                            : "Activate Smart Repricing"}
+                        </button>
                       </form>
                     ) : null}
                   </div>

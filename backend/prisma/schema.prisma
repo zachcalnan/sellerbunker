@@ -630,6 +630,8 @@ model RepricerSelectedSku {
   minListPrice Decimal? @map("min_list_price") @db.Decimal(14, 2)
   /// When the slow 3% walk-up last ran or was armed for this SKU.
   priceWalkUpAt DateTime? @map("price_walk_up_at")
+  /// Rule this SKU used before Smart Repricing was switched on.
+  previousRuleSetId String? @map("previous_rule_set_id")
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -642,6 +644,24 @@ model RepricerSelectedSku {
   @@index([productId])
   @@index([ruleSetId])
   @@map("repricer_selected_skus")
+}
+
+model RepricerMarketSnapshot {
+  id        String   @id @default(uuid())
+  orgId     String   @map("org_id")
+  productId String   @map("product_id")
+  estMonthlySales Int? @map("est_monthly_sales")
+  fbaOfferCount Int? @map("fba_offer_count")
+  offersWithin5Pct Int? @map("offers_within_5pct")
+  buyBoxPrice Decimal? @map("buybox_price") @db.Decimal(14, 2)
+  keepaAvg90Price Decimal? @map("keepa_avg90_price") @db.Decimal(14, 2)
+  ourBuyBoxShare30d Decimal? @map("our_buybox_share_30d") @db.Decimal(7, 4)
+  ourStock Int? @map("our_stock")
+  ourUnitsSold30d Int? @map("our_units_sold_30d")
+  refreshedAt DateTime @default(now()) @map("refreshed_at")
+
+  @@unique([orgId, productId])
+  @@map("repricer_market_snapshot")
 }
 
 model RepricerRuleSet {
@@ -675,6 +695,12 @@ model RepricerRuleSet {
   rule1MinSellerFeedbackPct Decimal? @map("rule1_min_seller_feedback_pct") @db.Decimal(7, 4)
   rule1CooldownMinutes Int? @map("rule1_cooldown_minutes")
   rule1SmartDelayEnabled Boolean @default(true) @map("rule1_smart_delay_enabled")
+  /// Break-even buffer in listing currency. Part of the protected floor for every strategy.
+  minProfitBuffer Decimal? @map("min_profit_buffer") @db.Decimal(14, 2)
+  smartStepUpPct Decimal? @map("smart_step_up_pct") @db.Decimal(7, 2)
+  smartMaxDropPct Decimal? @map("smart_max_drop_pct") @db.Decimal(7, 2)
+  smartSellBy DateTime? @map("smart_sell_by")
+  smartQ4Multiplier Decimal? @map("smart_q4_multiplier") @db.Decimal(7, 2)
 
   // Rule 2
   rule2Label    String? @map("rule2_label")

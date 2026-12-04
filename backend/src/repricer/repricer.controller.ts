@@ -129,6 +129,18 @@ export class RepricerController {
     );
   }
 
+  @Post('smart')
+  async setSmart(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { productId?: string; enabled?: boolean },
+  ) {
+    return this.repricer.setSmartRepricing(
+      req.user.orgId,
+      typeof body?.productId === 'string' ? body.productId : '',
+      body?.enabled === true,
+    );
+  }
+
   /** Hard minimum list price for one SKU already on a pricing rule. */
   @Post('sku-min')
   async setSkuMin(
