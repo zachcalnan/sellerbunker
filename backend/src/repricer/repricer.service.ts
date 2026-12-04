@@ -320,10 +320,6 @@ export class RepricerService {
     if (!pid || !rid) {
       throw new BadRequestException('productId and ruleSetId are required');
     }
-    // Legacy rows from older "unassign = null rule" behaviour still counted toward the cap.
-    await (this.prisma as any).repricerSelectedSku.deleteMany({
-      where: { orgId, ruleSetId: null },
-    });
     const userIds = await this.getOrgMemberUserIds(orgId);
     const productOk = await this.prisma.product.findFirst({
       where: { id: pid, userId: { in: userIds } },
@@ -359,16 +355,16 @@ export class RepricerService {
     if (floor != null && (!Number.isFinite(floor) || floor <= 0)) {
       throw new BadRequestException('Minimum price must be greater than 0');
     }
-    const row = await (this.prisma as any).repricerSelectedSku.findFirst({
-      where: { orgId, productId: pid, enabled: true, ruleSetId: { not: null } },
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const productOk = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
       select: { id: true },
     });
-    if (!row) {
-      throw new BadRequestException('Put this SKU on a pricing rule first, then set its minimum');
-    }
-    await (this.prisma as any).repricerSelectedSku.update({
-      where: { id: row.id },
-      data: { minListPrice: floor },
+    if (!productOk) throw new BadRequestException('SKU is not available for your organization');
+    await (this.prisma as any).repricerSelectedSku.upsert({
+      where: { orgId_productId: { orgId, productId: pid } },
+      create: { orgId, productId: pid, ruleSetId: null, enabled: true, minListPrice: floor },
+      update: { enabled: true, minListPrice: floor },
     });
     return { ok: true as const, minListPrice: floor, selected: await this.getSelectedSkus(orgId) };
   }
@@ -595,6 +591,11 @@ export class RepricerService {
     const hasAnyRepricerRow = new Set<string>(
       (already ?? []).map((r: { productId: string }) => String(r.productId)),
     );
+    const needsRule = new Set<string>(
+      (already ?? [])
+        .filter((r: { productId: string; ruleSetId?: string | null }) => !r.ruleSetId)
+        .map((r: { productId: string }) => String(r.productId)),
+    );
 
     const candidates = await this.prisma.product.findMany({
       where: {
@@ -618,10 +619,18 @@ export class RepricerService {
       return asin.length > 0;
     });
 
+    const attachRule = candidates.filter((p) => needsRule.has(p.id));
+    if (attachRule.length > 0) {
+      await (this.prisma as any).repricerSelectedSku.updateMany({
+        where: { orgId, productId: { in: attachRule.map((p) => p.id) }, ruleSetId: null },
+        data: { ruleSetId: String(ruleSet.id), enabled: true },
+      });
+    }
+
     if (toEnroll.length === 0) {
       return {
         ok: true,
-        enrolled: 0,
+        enrolled: attachRule.length,
         ruleSetId: ruleSet.id,
         ruleSetName: ruleSet.name ?? null,
       };
@@ -652,9 +661,6 @@ export class RepricerService {
 
   async setSelectedSkus(orgId: string, productIds: string[]) {
     const unique = [...new Set(productIds.map((s) => s.trim()).filter(Boolean))];
-    await (this.prisma as any).repricerSelectedSku.deleteMany({
-      where: { orgId, ruleSetId: null },
-    });
     const userIds = await this.getOrgMemberUserIds(orgId);
     const okCount = await this.prisma.product.count({
       where: { id: { in: unique }, userId: { in: userIds } },
@@ -671,10 +677,26 @@ export class RepricerService {
       throw new Error('No active pricing preset — create one and set it as active first');
     }
     const ruleSetId = String(active.id);
+    const keptFloors = await (this.prisma as any).repricerSelectedSku.findMany({
+      where: { orgId, productId: { in: unique } },
+      select: { productId: true, minListPrice: true },
+    });
+    const floorByProduct = new Map<string, unknown>(
+      (keptFloors ?? []).map((r: { productId: string; minListPrice: unknown }) => [
+        String(r.productId),
+        r.minListPrice,
+      ]),
+    );
     await (this.prisma as any).repricerSelectedSku.deleteMany({ where: { orgId } });
     if (unique.length === 0) return { ok: true, selected: [] as any[] };
     await (this.prisma as any).repricerSelectedSku.createMany({
-      data: unique.map((pid) => ({ orgId, productId: pid, ruleSetId, enabled: true })),
+      data: unique.map((pid) => ({
+        orgId,
+        productId: pid,
+        ruleSetId,
+        enabled: true,
+        minListPrice: floorByProduct.get(pid) ?? null,
+      })),
       skipDuplicates: true,
     });
     return { ok: true, selected: await this.getSelectedSkus(orgId) };
@@ -2171,7 +2193,11 @@ export class RepricerService {
         ? Math.max(1, Math.min(50_000, Math.floor(maxPerTickRaw)))
         : 50_000;
     const selected = await (this.prisma as any).repricerSelectedSku.findMany({
-      where: { orgId, enabled: true, ruleSetId: { not: null } },
+      where: {
+        orgId,
+        enabled: true,
+        OR: [{ ruleSetId: { not: null } }, { minListPrice: { not: null } }],
+      },
       include: {
         product: {
           select: {
@@ -2344,20 +2370,72 @@ export class RepricerService {
 
     let processed = 0;
     for (const row of selected) {
-      const preset = (row as any).ruleSet ?? activeFallback;
+      const preset = (row as any).ruleSetId
+        ? ((row as any).ruleSet ?? activeFallback)
+        : null;
       if (!preset) {
-        await (this.prisma as any).repricerLog.create({
-          data: {
-            orgId,
-            productId: row.productId,
-            sku: String(row.product?.sku ?? ''),
-            kind: 'error',
-            message: 'Skipped: no pricing rule assigned to this SKU (pick a preset with Apply).',
-            prevPrice: null,
-            nextPrice: null,
-            context: { dryRun: opts?.dryRun !== false },
-          },
-        });
+        const skuHardMin =
+          (row as any).minListPrice != null ? Number((row as any).minListPrice) : null;
+        const listed =
+          row.product?.currentListedPrice != null ? Number(row.product.currentListedPrice) : null;
+        const inv = row.product?.inventory;
+        const outOfStock =
+          inv != null && Number(inv.totalQty ?? 0) <= 0 && Number(inv.availableQty ?? 0) <= 0;
+        const floor =
+          skuHardMin != null && Number.isFinite(skuHardMin) && skuHardMin > 0
+            ? Math.ceil(skuHardMin * 100) / 100
+            : null;
+        if (
+          floor != null &&
+          listed != null &&
+          Number.isFinite(listed) &&
+          listed + 0.009 < floor &&
+          !outOfStock &&
+          opts?.dryRun === false &&
+          creds &&
+          sellerId
+        ) {
+          const sku = String(row.product?.sku ?? '');
+          try {
+            await this.patchAmazonListingPrice(
+              creds,
+              sellerId,
+              sku,
+              floor,
+              row.product?.productType != null ? String(row.product.productType) : null,
+              { orgId, asin: row.product?.asin != null ? String(row.product.asin) : null },
+            );
+            await this.prisma.product.update({
+              where: { id: row.product.id },
+              data: { currentListedPrice: floor as any, currentListedPriceUpdatedAt: new Date() } as any,
+            });
+            await (this.prisma as any).repricerLog.create({
+              data: {
+                orgId,
+                productId: row.productId,
+                sku,
+                kind: 'decision',
+                message: `Raised to SKU minimum ${listed.toFixed(2)} → ${floor.toFixed(2)} (no pricing rule).`,
+                prevPrice: listed,
+                nextPrice: floor,
+                context: { dryRun: false, skuMinOnly: true },
+              },
+            });
+          } catch (e) {
+            await (this.prisma as any).repricerLog.create({
+              data: {
+                orgId,
+                productId: row.productId,
+                sku,
+                kind: 'error',
+                message: `SKU minimum raise failed: ${e instanceof Error ? e.message : String(e)}`,
+                prevPrice: listed,
+                nextPrice: floor,
+                context: { dryRun: false, skuMinOnly: true },
+              },
+            });
+          }
+        }
         processed += 1;
         continue;
       }

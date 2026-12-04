@@ -1756,6 +1756,16 @@ export default function RepricerPage() {
                           <span className="truncate text-sm font-semibold">
                             {c.sku}
                           </span>
+                          {assigned?.ruleSetName ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-600/30 dark:text-emerald-300">
+                              {assigned.ruleSetName}
+                            </span>
+                          ) : null}
+                          {assigned?.minListPrice != null && assigned.minListPrice > 0 ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-600/30 dark:text-amber-200">
+                              Min £{assigned.minListPrice.toFixed(2)}
+                            </span>
+                          ) : null}
                           {c.asin ? (
                             <span
                               className="font-mono text-xs text-[var(--muted-foreground)]"
@@ -1853,7 +1863,7 @@ export default function RepricerPage() {
                       </div>
                     </div>
                     </div>
-                    {isPinned && assigned?.ruleSetId ? (
+                    {isPinned ? (
                       <form
                         className="flex flex-wrap items-center gap-2 border-t border-[var(--surface-border)] pt-2"
                         onSubmit={(e) => {
@@ -1871,7 +1881,7 @@ export default function RepricerPage() {
                           inputMode="decimal"
                           value={
                             minDraft[c.productId] ??
-                            (assigned.minListPrice != null ? String(assigned.minListPrice) : "")
+                            (assigned?.minListPrice != null ? String(assigned.minListPrice) : "")
                           }
                           onChange={(e) =>
                             setMinDraft((prev) => ({ ...prev, [c.productId]: e.target.value }))
