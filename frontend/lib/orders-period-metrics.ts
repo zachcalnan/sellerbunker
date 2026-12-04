@@ -17,6 +17,11 @@ export type OrderRowLike = {
   quantity: number;
   salePrice: number;
   profit: number | null;
+  /**
+   * Order-line ROI% (profit / COGS). Used to cost-weight period snapshot ROI so it
+   * matches Recent Orders for the same window.
+   */
+  roiPct?: number | null;
   /** Amazon order id — used for distinct order counts (SC-style). */
   orderId?: string;
   /** When true, line is excluded from revenue / units (cancelled, returned, refunds, etc.). */
@@ -177,6 +182,30 @@ function isProfitExcluded(r: OrderRowLike): boolean {
   return Boolean(r.excludedFromSales);
 }
 
+/**
+ * Cost-weighted period ROI from order-line profit + ROI% (same definition as
+ * listOrders: profit / COGS). Never averages percents.
+ */
+export function weightedRoiPctFromOrderRows(
+  rows: Array<{ profit: number | null; roiPct?: number | null }>,
+): number | null {
+  let profitSum = 0;
+  let cogsSum = 0;
+  for (const r of rows) {
+    const profit = r.profit;
+    const roiPct = r.roiPct;
+    if (profit == null || roiPct == null) continue;
+    if (!Number.isFinite(profit) || !Number.isFinite(roiPct)) continue;
+    if (Math.abs(roiPct) < 1e-9) continue;
+    const cogs = profit / (roiPct / 100);
+    if (!Number.isFinite(cogs) || !(cogs > 0)) continue;
+    profitSum += profit;
+    cogsSum += cogs;
+  }
+  if (!(cogsSum > 0)) return null;
+  return (profitSum / cogsSum) * 100;
+}
+
 export function aggregateOrderRows(rows: OrderRowLike[]) {
   const forRevenue = rows.filter(
     (r) =>
@@ -210,5 +239,7 @@ export function aggregateOrderRows(rows: OrderRowLike[]) {
     0,
   );
   const totalProfit = forProfit.reduce((sum, r) => sum + (r.profit ?? 0), 0);
-  return { orderCount, totalSales, totalUnits, totalProfit };
+  // Same definition as Recent Orders ROI (profit / COGS), cost-weighted for the period.
+  const roiPct = weightedRoiPctFromOrderRows(forProfit);
+  return { orderCount, totalSales, totalUnits, totalProfit, roiPct };
 }

@@ -45,6 +45,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { MARKETPLACE_MAP } from '../marketplace/marketplace.constants';
 import { resolveDashboardRangeUtc } from '../marketplace/marketplace-timezone';
+import { roiPctFromProfitAndCogs } from './period-roi.util';
 import { AMAZON_EXTENDED_ORDER_HISTORY_EMAIL } from './amazon-extended-sync.constants';
 import {
   parseFinancesShipmentItemFeesBreakdown,
@@ -3283,10 +3284,10 @@ export class AmazonService {
       }
       const totalFromBreakdown =
         (referralFeeTotal ?? 0) + (fbaFeeTotal ?? 0) + (digitalServiceFeeTotal ?? 0);
+      // Match listOrders: prefer Ref+FBA+Dig sum whenever components exist (incl. Finances).
       const useBreakdownSum =
-        feesSource !== 'finances' &&
         (referralFeeTotal != null || fbaFeeTotal != null || digitalServiceFeeTotal != null) &&
-        totalFromBreakdown !== 0;
+        Math.abs(totalFromBreakdown) > 1e-6;
       const finalFeesForDisplay = useBreakdownSum
         ? Math.round(totalFromBreakdown * 100) / 100
         : Math.round(feesForDisplay * 100) / 100;
@@ -3308,8 +3309,8 @@ export class AmazonService {
     );
     const hasCostData = hasProfitData;
     const profitMargin = hasCostData && salesRevenue > 0 ? totalProfit / salesRevenue : 0;
-    const roiPct =
-      totalCostOfGoods > 0 ? (totalProfit / totalCostOfGoods) * 100 : null;
+    // Same definition as listOrders / Recent Orders: profit / COGS (cost-weighted).
+    const roiPct = roiPctFromProfitAndCogs(totalProfit, totalCostOfGoods);
 
     return {
       marketplace: 'amazon',

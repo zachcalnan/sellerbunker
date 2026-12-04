@@ -779,6 +779,12 @@ function HomeInner() {
       totalOrders: summary.totalOrders,
       totalProfit: ringMetricsFromOrders.totalProfit,
       profitMargin: margin,
+      // Same cost-weighted profit/COGS ROI as Recent Orders for this window.
+      roiPct: ringMetricsFromOrders.roiPct,
+      hasCostData:
+        ringMetricsFromOrders.roiPct != null
+          ? true
+          : (summary.hasCostData ?? false),
     };
   }, [summary, ringMetricsFromOrders]);
 
@@ -798,6 +804,7 @@ function HomeInner() {
       totalProfit: agg.totalProfit,
       profitMargin:
         agg.totalSales > 0 ? Math.max(0, Math.min(1, agg.totalProfit / agg.totalSales)) : 0,
+      roiPct: agg.roiPct,
     };
   }, [ordersLoadedForRings, orderRowsForRings, prevSummaryRangeForApi, marketplaceTz]);
 
@@ -809,15 +816,33 @@ function HomeInner() {
   }, []);
 
   const roiVsPrevPct = useMemo(() => {
-    const cur = summary?.roiPct != null ? Number(summary.roiPct) : null;
-    const prev = prevSummary?.roiPct != null ? Number(prevSummary.roiPct) : null;
+    // Prefer order-line ROI (same source as the ring) when short-window rings are loaded.
+    const cur =
+      displaySummary?.roiPct != null && Number.isFinite(Number(displaySummary.roiPct))
+        ? Number(displaySummary.roiPct)
+        : summary?.roiPct != null
+          ? Number(summary.roiPct)
+          : null;
+    const prev =
+      prevDisplaySummary?.roiPct != null &&
+      Number.isFinite(Number(prevDisplaySummary.roiPct))
+        ? Number(prevDisplaySummary.roiPct)
+        : prevSummary?.roiPct != null
+          ? Number(prevSummary.roiPct)
+          : null;
     if (cur == null || prev == null) return null;
     return deltaPct(cur, prev);
-  }, [summary?.roiPct, prevSummary?.roiPct, deltaPct]);
+  }, [
+    displaySummary?.roiPct,
+    prevDisplaySummary?.roiPct,
+    summary?.roiPct,
+    prevSummary?.roiPct,
+    deltaPct,
+  ]);
 
   const effectiveCurrency = summary?.currency ?? "USD";
 
-  const hasCostData = summary?.hasCostData ?? false;
+  const hasCostData = displaySummary?.hasCostData ?? summary?.hasCostData ?? false;
   const showProfitNumbers =
     (summary != null && (!useOrderLineRings || ordersLoadedForRings)) ||
     hasCostData;
@@ -828,11 +853,19 @@ function HomeInner() {
           ? displaySummary.totalProfit
           : displaySummary.revenue * displaySummary.profitMargin)
       : 0;
-  // ROI = profit / cost of goods (backend; can differ from order-line profit)
+  // ROI = profit / COGS — same definition as order-row ROI when rings use order lines.
   const roiPct =
-    summary != null && hasCostData && summary.roiPct != null && Number.isFinite(summary.roiPct)
-      ? summary.roiPct
-      : 0;
+    displaySummary != null &&
+    hasCostData &&
+    displaySummary.roiPct != null &&
+    Number.isFinite(displaySummary.roiPct)
+      ? displaySummary.roiPct
+      : summary != null &&
+          hasCostData &&
+          summary.roiPct != null &&
+          Number.isFinite(summary.roiPct)
+        ? summary.roiPct
+        : 0;
 
   /** Human label for the comparison window (matches ring prior-period logic). */
   const compareWindowLabelHuman = useMemo(() => {
