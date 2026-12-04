@@ -122,12 +122,6 @@ export function NotificationsDropdown({ variant = "full" }: { variant?: "full" |
           animation: notification-gentle-flash 2s ease-in-out infinite;
         }
       `}</style>
-      {hasNotifications && !flashingDismissed && !iconOnly && (
-        <span
-          className="notification-flash hidden h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/30 md:inline-flex"
-          aria-hidden
-        />
-      )}
       <button
         type="button"
         onClick={() => {
