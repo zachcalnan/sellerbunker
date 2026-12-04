@@ -6,6 +6,7 @@ import { useAuth } from "@clerk/nextjs";
 import { Sidebar } from "@/components/sidebar";
 import { MobileNav } from "@/components/mobile-nav";
 import { Topbar } from "@/components/topbar";
+import { RemindersDue } from "@/components/reminders-box";
 import { SyncProgressBar } from "@/components/sync-progress-bar";
 import { FullscreenProvider, useFullscreen } from "@/contexts/fullscreen-context";
 import { DisplaySettingsProvider } from "@/contexts/display-settings-context";
@@ -84,6 +85,7 @@ function DashboardLayoutInner({
     <>
       <AppUpdateReload />
       <SalePushToast />
+      <RemindersDue />
       <VatOnboardingModal />
       <MarketplaceOnboardingModal />
       <CogsPromptModal />

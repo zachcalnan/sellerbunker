@@ -5,6 +5,7 @@ import { ThemeToggle } from "./theme-toggle";
 import { SettingsModal } from "./settings-modal";
 import { useFullscreen } from "@/contexts/fullscreen-context";
 import { NotificationsDropdown } from "./notifications-dropdown";
+import { RemindersBox } from "./reminders-box";
 import { MarketplaceSelector } from "./marketplace-selector";
 
 export function Topbar() {
@@ -19,6 +20,7 @@ export function Topbar() {
       >
         <div id="topbar-notifications" className="flex min-w-0 shrink items-center gap-2">
           <NotificationsDropdown variant="full" />
+          <RemindersBox />
         </div>
 
         <div className="hidden md:flex md:items-center md:gap-4">

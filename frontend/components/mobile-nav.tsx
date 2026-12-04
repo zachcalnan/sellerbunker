@@ -15,6 +15,7 @@ import { LanguageSelector } from "./language-selector";
 import { ThemeToggle } from "./theme-toggle";
 import { SettingsModal } from "./settings-modal";
 import { NotificationsDropdown } from "./notifications-dropdown";
+import { RemindersBox } from "./reminders-box";
 import { useFullscreen } from "@/contexts/fullscreen-context";
 import { withImpersonateParam } from "@/lib/impersonation";
 import { useRefCookie } from "@/hooks/use-ref-cookie";
@@ -424,6 +425,7 @@ export function MobileNav() {
         </Link>
         <div className="flex items-center gap-2">
           <NotificationsDropdown variant="iconOnly" />
+          <RemindersBox />
           <button
             type="button"
             onClick={(e) => {

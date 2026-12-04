@@ -40,6 +40,7 @@ model User {
   asinSellingEligibilities AsinSellingEligibility[]
   pushSubscriptions PushSubscription[]
   pushAlerts        PushAlert[]
+  reminders         Reminder[]
 
   @@map("users")
 }
@@ -218,6 +219,22 @@ model PushAlert {
   @@index([userId, status, fireAt])
   @@index([status, fireAt])
   @@map("push_alerts")
+}
+
+model Reminder {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  note         String
+  remindAt     DateTime  @map("remind_at")
+  dismissedAt  DateTime? @map("dismissed_at")
+  snoozedUntil DateTime? @map("snoozed_until")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, remindAt])
+  @@index([userId, dismissedAt])
+  @@map("reminders")
 }
 
 model OrganizationMembership {
