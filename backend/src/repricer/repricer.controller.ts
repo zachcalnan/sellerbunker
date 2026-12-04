@@ -141,6 +141,18 @@ export class RepricerController {
     );
   }
 
+  @Post('sku-price')
+  async pushSkuPrice(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { productId?: string; price?: number },
+  ) {
+    return this.repricer.pushFixedListPrice(
+      req.user.orgId,
+      typeof body?.productId === 'string' ? body.productId : '',
+      body?.price,
+    );
+  }
+
   /** Hard minimum list price for one SKU already on a pricing rule. */
   @Post('sku-min')
   async setSkuMin(

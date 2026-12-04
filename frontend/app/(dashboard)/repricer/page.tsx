@@ -533,6 +533,8 @@ export default function RepricerPage() {
   /** Last-clicked SKU row — use "Apply" on a saved rule to assign it to that preset. */
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
   const [minDraft, setMinDraft] = useState<Record<string, string>>({});
+  const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
+  const [priceSaving, setPriceSaving] = useState<string | null>(null);
   const [minSaving, setMinSaving] = useState<string | null>(null);
   const [assigningPresetId, setAssigningPresetId] = useState<string | null>(
     null,
@@ -938,6 +940,36 @@ export default function RepricerPage() {
       }
     },
     [minDraft, assignments, authHeaders, baseUrl, load],
+  );
+
+  const pushFixedPrice = useCallback(
+    async (productId: string) => {
+      const raw = (priceDraft[productId] ?? "").trim();
+      const price = Number(raw);
+      if (!Number.isFinite(price) || price <= 0) {
+        setErr("Enter a price greater than 0.");
+        return;
+      }
+      setPriceSaving(productId);
+      setErr(null);
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(`${baseUrl}/api/repricer/sku-price`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, price }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        if (!res.ok) throw new Error(data?.message ?? "Could not push the price");
+        setPriceDraft((prev) => ({ ...prev, [productId]: "" }));
+        await load();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not push the price");
+      } finally {
+        setPriceSaving(null);
+      }
+    },
+    [priceDraft, authHeaders, baseUrl, load],
   );
 
   const toggleSmart = useCallback(
@@ -2044,6 +2076,37 @@ export default function RepricerPage() {
                         <span className="text-[10px] text-[var(--muted-foreground)]">
                           Repricer will not list this SKU below this price.
                         </span>
+                        {!assigned?.ruleSetId ? (
+                          <>
+                            <label className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                              Set price
+                            </label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              inputMode="decimal"
+                              value={priceDraft[c.productId] ?? ""}
+                              onChange={(e) =>
+                                setPriceDraft((prev) => ({ ...prev, [c.productId]: e.target.value }))
+                              }
+                              placeholder="Push to Amazon"
+                              className="w-32 rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-2 py-1 text-sm tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              disabled={priceSaving === c.productId}
+                              onClick={() => void pushFixedPrice(c.productId)}
+                              className="rounded-lg border border-[var(--surface-border)] px-3 py-1 text-xs font-semibold text-[var(--foreground)] disabled:opacity-50"
+                            >
+                              {priceSaving === c.productId ? "Pushing…" : "Push price"}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[10px] text-[var(--muted-foreground)]">
+                            Remove the pricing rule to set a fixed Amazon price.
+                          </span>
+                        )}
                         <button
                           type="button"
                           className="rounded-lg border border-violet-500/40 px-3 py-1 text-xs font-semibold text-violet-200"

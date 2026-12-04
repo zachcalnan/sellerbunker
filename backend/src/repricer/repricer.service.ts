@@ -424,6 +424,81 @@ export class RepricerService {
     return { ok: true as const, minListPrice: floor, selected: await this.getSelectedSkus(orgId) };
   }
 
+  /**
+   * Push a fixed list price to Amazon now. Only allowed when this SKU and its ASIN
+   * have no pricing rule, so it cannot fight the repricer.
+   */
+  async pushFixedListPrice(orgId: string, productId: string, priceRaw: unknown) {
+    const pid = productId.trim();
+    const price = Math.round(Number(priceRaw) * 100) / 100;
+    if (!pid || !Number.isFinite(price) || price <= 0) {
+      throw new BadRequestException('Enter a price greater than 0');
+    }
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const product = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
+      select: { id: true, sku: true, asin: true, productType: true, currentListedPrice: true },
+    });
+    if (!product) throw new BadRequestException('SKU is not available for your organization');
+    const siblings = product.asin
+      ? await this.prisma.product.findMany({
+          where: { userId: { in: userIds }, asin: { equals: product.asin, mode: 'insensitive' } },
+          select: { id: true },
+        })
+      : [{ id: product.id }];
+    const ruled = await (this.prisma as any).repricerSelectedSku.findFirst({
+      where: {
+        orgId,
+        productId: { in: siblings.map((s) => s.id) },
+        enabled: true,
+        ruleSetId: { not: null },
+      },
+      select: { id: true },
+    });
+    if (ruled) {
+      throw new BadRequestException(
+        'This ASIN has a pricing rule. Remove the rule before setting a fixed price.',
+      );
+    }
+    const own = await (this.prisma as any).repricerSelectedSku.findUnique({
+      where: { orgId_productId: { orgId, productId: pid } },
+      select: { minListPrice: true },
+    });
+    const min = own?.minListPrice != null ? Number(own.minListPrice) : null;
+    if (min != null && Number.isFinite(min) && price + 0.001 < min) {
+      throw new BadRequestException(`Price is below this SKU's minimum of ${min.toFixed(2)}`);
+    }
+    const ctx = await this.amazonService.getOrgAmazonSpApiListingContext(orgId);
+    await this.patchAmazonListingPrice(
+      ctx.credentials,
+      ctx.sellerId,
+      String(product.sku),
+      price,
+      product.productType,
+      { orgId, asin: product.asin },
+    );
+    const now = new Date();
+    await this.prisma.product.update({
+      where: { id: product.id },
+      data: { currentListedPrice: price as any, currentListedPriceUpdatedAt: now } as any,
+    });
+    await (this.prisma as any).repricerLog.create({
+      data: {
+        orgId,
+        productId: product.id,
+        sku: String(product.sku),
+        kind: 'decision',
+        message: `Fixed price pushed to Amazon ${
+          product.currentListedPrice != null ? Number(product.currentListedPrice).toFixed(2) : '—'
+        } → ${price.toFixed(2)} (no pricing rule).`,
+        prevPrice: product.currentListedPrice != null ? Number(product.currentListedPrice) : null,
+        nextPrice: price,
+        context: { fixedPrice: true },
+      },
+    });
+    return { ok: true as const, price, selected: await this.getSelectedSkus(orgId) };
+  }
+
   private async productsForOrgAsin(orgId: string, asinRaw: string) {
     const asin = asinRaw.trim().toUpperCase();
     if (!/^[A-Z0-9]{10}$/.test(asin)) {
