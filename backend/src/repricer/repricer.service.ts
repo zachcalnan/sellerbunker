@@ -469,6 +469,9 @@ export class RepricerService {
       throw new BadRequestException(`Price is below this SKU's minimum of ${min.toFixed(2)}`);
     }
     const ctx = await this.amazonService.getOrgAmazonSpApiListingContext(orgId);
+    if (!ctx.sellerId) {
+      throw new BadRequestException('Amazon seller ID is missing, so the price was not sent');
+    }
     await this.patchAmazonListingPrice(
       ctx.credentials,
       ctx.sellerId,
