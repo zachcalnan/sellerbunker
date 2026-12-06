@@ -239,6 +239,51 @@ function CostOfGoodsInner() {
     });
   };
 
+  const fillAmazonSourcingFile = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const token = await getToken({ template: "backend" });
+      const text = await file.text();
+      const res = await fetch(
+        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost/fill`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            ...getDevImpersonationHeaders(devImpersonate),
+            ...(selectedMarketplaceId
+              ? { "x-marketplace-id": selectedMarketplaceId }
+              : {}),
+          },
+          body: JSON.stringify({ text }),
+        },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { message?: string };
+        throw new Error(
+          typeof body.message === "string" ? body.message : "Could not fill that file.",
+        );
+      }
+      const payload = (await res.json()) as { text?: string; filled?: number };
+      const filled = payload.filled ?? 0;
+      const blob = new Blob([payload.text ?? ""], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "sourcing-cost.txt";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setNotice(
+        filled > 0
+          ? `Filled ${filled} cost${filled === 1 ? "" : "s"}. Upload sourcing-cost.txt on Amazon.`
+          : "No ASIN in that file matched a saved unit cost.",
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not fill that file.");
+    }
+  };
+
   const downloadAmazonSourcingCost = async () => {
     setError(null);
     try {
@@ -1530,6 +1575,34 @@ function CostOfGoodsInner() {
             </a>
           </div>
         </div>
+        <label
+          onDragOver={(e) => {
+            e.preventDefault();
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files?.[0];
+            if (file) void fillAmazonSourcingFile(file);
+          }}
+          className="mt-3 flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-amber-500/60 bg-amber-500/10 px-4 py-5 text-center"
+        >
+          <span className="text-sm font-semibold text-[var(--foreground)]">
+            Drop Amazon’s sourcing cost file here
+          </span>
+          <span className="mt-1 text-xs text-[var(--muted-foreground)]">
+            Seller New Cost is filled from your unit cost for each ASIN. The file downloads again for you to upload.
+          </span>
+          <input
+            type="file"
+            accept=".txt,.tsv,.csv,text/plain"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void fillAmazonSourcingFile(file);
+            }}
+          />
+        </label>
         <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
             <span className="sr-only">COGS filter</span>
