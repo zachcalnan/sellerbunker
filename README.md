@@ -134,6 +134,7 @@ These routes skip Clerk JWT and authenticate with the `x-api-key` header (`SELLE
 
 - `GET /api/amazon/replenish/smart-api-key` — smart replenishment
 - `POST /api/amazon/fees-estimate-api-key` — read-only Amazon UK fee estimates for up to 20 ASINs (does not need to be in your catalog; no DB writes)
+- `GET /api/repricer/export-api-key?take=100&cursor=<selectedSkuId>&enabledOnly=false` — read-only repricer export: per selected SKU the rule set (rule 1, rule 2, chain), SKU min price, computed floor/ceiling, protected floor, Smart Repricing state, fee model, stock, COGS, current listed price and latest repricer log (Buy Box, lowest competitor, reference price, hold reason), plus the org rule library and VAT setting. `take` 1–500 (default 100); follow `page.nextCursor`. No SP-API calls, no DB writes
 
 Example:
 

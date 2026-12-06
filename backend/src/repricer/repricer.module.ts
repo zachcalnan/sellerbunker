@@ -5,6 +5,7 @@ import { ClerkModule } from '../clerk/clerk.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { UsersModule } from '../users/users.module';
 import { RepricerController } from './repricer.controller';
+import { RepricerApiKeyController } from './repricer-api-key.controller';
 import { RepricerService } from './repricer.service';
 import { RepricerPasswordGuard } from './repricer-password.guard';
 import { RepricerProcessor } from './repricer.processor';
@@ -18,9 +19,13 @@ import { RepricerSyncService } from './repricer-sync.service';
     forwardRef(() => AmazonModule),
     BullModule.registerQueue({ name: 'repricer' }),
   ],
-  controllers: [RepricerController],
-  providers: [RepricerService, RepricerPasswordGuard, RepricerSyncService, RepricerProcessor],
+  controllers: [RepricerController, RepricerApiKeyController],
+  providers: [
+    RepricerService,
+    RepricerPasswordGuard,
+    RepricerSyncService,
+    RepricerProcessor,
+  ],
   exports: [RepricerService],
 })
 export class RepricerModule {}
-
