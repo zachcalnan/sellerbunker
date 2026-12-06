@@ -178,12 +178,12 @@ function resolveRowLifecycle(row: ShipmentRow): { code: string; label: string } 
   return { code: resolved, label };
 }
 
-function withinLastSixMonths(iso: string | null | undefined): boolean {
+function withinLastNineMonths(iso: string | null | undefined): boolean {
   if (!iso) return false;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return false;
   const cutoff = new Date();
-  cutoff.setMonth(cutoff.getMonth() - 6);
+  cutoff.setMonth(cutoff.getMonth() - 9);
   return d.getTime() >= cutoff.getTime();
 }
 
@@ -196,22 +196,25 @@ function lostBeforeArrival(row: ShipmentRow): boolean {
   return code !== "DELIVERED" && code !== "CHECKED_IN" && code !== "RECEIVING";
 }
 
-function arrivalDateIso(row: ShipmentRow): string | null {
+/**
+ * Date Amazon's nine-month investigation window is measured from.
+ * Prefer FC arrival. When that was never recorded, use when the shipment was created
+ * so an old shipment with no arrival date is not left claimable after the window has expired.
+ */
+function claimWindowStartIso(row: ShipmentRow): string | null {
   if (row.deliveryDate) return row.deliveryDate;
   if (row.checkedInDate && !row.checkedInDateIsClosedDate) return row.checkedInDate;
   if (row.receivedDate) return row.receivedDate;
-  if ((row.unitsReceived || 0) > 0) return row.lastUpdatedDate;
-  return null;
+  return row.createdDate;
 }
 
-/** Closed and missing. Lost in transit can be claimed any time. An FC arrival older than 6 months cannot. */
+/** Closed, missing, and still inside Amazon's nine-month window. */
 function claimableMissingUnits(row: ShipmentRow): number {
   const { code } = resolveRowLifecycle(row);
   if (code !== "CLOSED") return 0;
   const missing = Math.max(0, row.unitsMissing || 0);
   if (missing <= 0) return 0;
-  if (lostBeforeArrival(row)) return missing;
-  return withinLastSixMonths(arrivalDateIso(row)) ? missing : 0;
+  return withinLastNineMonths(claimWindowStartIso(row)) ? missing : 0;
 }
 
 function sellerCentralHost(marketplaceId: string | null): string {
