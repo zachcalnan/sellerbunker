@@ -178,44 +178,37 @@ function resolveRowLifecycle(row: ShipmentRow): { code: string; label: string } 
   return { code: resolved, label };
 }
 
-function withinLastNineMonths(iso: string | null | undefined): boolean {
+function withinLastSixMonths(iso: string | null | undefined): boolean {
   if (!iso) return false;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return false;
   const cutoff = new Date();
-  cutoff.setMonth(cutoff.getMonth() - 9);
+  cutoff.setMonth(cutoff.getMonth() - 6);
   return d.getTime() >= cutoff.getTime();
 }
 
-/** Lost on the way: nothing arrived at the FC, so Amazon's 6-month window does not apply. */
+/** Date Amazon closed the shipment. */
+function closedDateIso(row: ShipmentRow): string | null {
+  if (row.checkedInDate && row.checkedInDateIsClosedDate) return row.checkedInDate;
+  if (row.damageClosedDate) return row.damageClosedDate;
+  return null;
+}
+
+/** Closed, missing units, and Amazon closed it within the last 6 months. */
+function claimableMissingUnits(row: ShipmentRow): number {
+  const { code } = resolveRowLifecycle(row);
+  if (code !== "CLOSED") return 0;
+  const missing = Math.max(0, row.unitsMissing || 0);
+  if (missing <= 0) return 0;
+  return withinLastSixMonths(closedDateIso(row)) ? missing : 0;
+}
+
 function lostBeforeArrival(row: ShipmentRow): boolean {
   if ((row.unitsReceived || 0) > 0) return false;
   if (row.deliveryDate) return false;
   if (row.awaitingCheckIn) return false;
   const { code } = resolveRowLifecycle(row);
   return code !== "DELIVERED" && code !== "CHECKED_IN" && code !== "RECEIVING";
-}
-
-/**
- * Date Amazon's nine-month investigation window is measured from.
- * Prefer FC arrival or a real check-in. Otherwise use the closed date.
- */
-function claimWindowStartIso(row: ShipmentRow): string | null {
-  if (row.deliveryDate) return row.deliveryDate;
-  if (row.checkedInDate && !row.checkedInDateIsClosedDate) return row.checkedInDate;
-  if (row.receivedDate) return row.receivedDate;
-  if (row.checkedInDate && row.checkedInDateIsClosedDate) return row.checkedInDate;
-  if (row.damageClosedDate) return row.damageClosedDate;
-  return row.createdDate;
-}
-
-/** Closed, missing, and still inside Amazon's nine-month window. */
-function claimableMissingUnits(row: ShipmentRow): number {
-  const { code } = resolveRowLifecycle(row);
-  if (code !== "CLOSED") return 0;
-  const missing = Math.max(0, row.unitsMissing || 0);
-  if (missing <= 0) return 0;
-  return withinLastNineMonths(claimWindowStartIso(row)) ? missing : 0;
 }
 
 function sellerCentralHost(marketplaceId: string | null): string {
