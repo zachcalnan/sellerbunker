@@ -105,31 +105,35 @@ const LIFECYCLE_LABELS: Record<string, string> = {
   AVAILABLE: "Available",
 };
 
-/** Bright stage colours. Finished rows stay quiet; a live stage glows. */
+/** One colour per stage so Shipped, In transit, and Receiving are not the same. */
 const LIFECYCLE_TEXT: Record<string, string> = {
   WORKING: "text-slate-500 dark:text-slate-300",
-  READY_TO_SHIP: "text-indigo-500 dark:text-indigo-300",
-  SHIPPED: "text-blue-500 dark:text-blue-300",
-  IN_TRANSIT: "text-cyan-500 dark:text-cyan-300",
-  DELIVERED: "text-fuchsia-500 dark:text-fuchsia-300",
-  CHECKED_IN: "text-teal-500 dark:text-teal-300",
-  RECEIVING: "text-sky-500 dark:text-sky-300",
+  READY_TO_SHIP: "text-indigo-600 dark:text-indigo-300",
+  SHIPPED: "text-blue-600 dark:text-blue-300",
+  IN_TRANSIT: "text-violet-600 dark:text-violet-300",
+  DELIVERED: "text-amber-600 dark:text-amber-300",
+  CHECKED_IN: "text-teal-600 dark:text-teal-300",
+  RECEIVING: "text-lime-600 dark:text-lime-300",
   AVAILABLE: "text-emerald-600 dark:text-emerald-300",
-  CLOSED: "text-[var(--muted-foreground)]",
-  CANCELLED: "text-rose-500 dark:text-rose-300",
-  DELETED: "text-[var(--muted-foreground)]",
-  ERROR: "text-red-500 dark:text-red-300",
+  CLOSED: "text-orange-700 dark:text-orange-300",
+  CANCELLED: "text-rose-600 dark:text-rose-300",
+  DELETED: "text-stone-500 dark:text-stone-400",
+  ERROR: "text-red-600 dark:text-red-300",
 };
 
 const LIFECYCLE_DOT: Record<string, string> = {
-  READY_TO_SHIP: "bg-indigo-400 shadow-[0_0_8px_rgba(129,140,248,0.95)]",
-  SHIPPED: "bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.95)]",
-  IN_TRANSIT: "bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.95)]",
-  DELIVERED: "bg-fuchsia-400 shadow-[0_0_8px_rgba(232,121,249,0.95)]",
-  CHECKED_IN: "bg-teal-300 shadow-[0_0_8px_rgba(45,212,191,0.95)]",
-  RECEIVING: "bg-sky-300 shadow-[0_0_8px_rgba(56,189,248,0.95)]",
-  AVAILABLE: "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]",
-  ERROR: "bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.95)]",
+  WORKING: "bg-slate-400",
+  READY_TO_SHIP: "bg-indigo-500",
+  SHIPPED: "bg-blue-500",
+  IN_TRANSIT: "bg-violet-500",
+  DELIVERED: "bg-amber-500",
+  CHECKED_IN: "bg-teal-500",
+  RECEIVING: "bg-lime-500",
+  AVAILABLE: "bg-emerald-500",
+  CLOSED: "bg-orange-500",
+  CANCELLED: "bg-rose-500",
+  DELETED: "bg-stone-400",
+  ERROR: "bg-red-500",
 };
 
 const STAGE_RANK: Record<string, number> = {
@@ -174,11 +178,40 @@ function resolveRowLifecycle(row: ShipmentRow): { code: string; label: string } 
   return { code: resolved, label };
 }
 
-/** Amazon only accepts an inbound discrepancy claim once the shipment is closed. */
+function withinLastSixMonths(iso: string | null | undefined): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const cutoff = new Date();
+  cutoff.setMonth(cutoff.getMonth() - 6);
+  return d.getTime() >= cutoff.getTime();
+}
+
+/** Lost on the way: nothing arrived at the FC, so Amazon's 6-month window does not apply. */
+function lostBeforeArrival(row: ShipmentRow): boolean {
+  if ((row.unitsReceived || 0) > 0) return false;
+  if (row.deliveryDate) return false;
+  if (row.awaitingCheckIn) return false;
+  const { code } = resolveRowLifecycle(row);
+  return code !== "DELIVERED" && code !== "CHECKED_IN" && code !== "RECEIVING";
+}
+
+function arrivalDateIso(row: ShipmentRow): string | null {
+  if (row.deliveryDate) return row.deliveryDate;
+  if (row.checkedInDate && !row.checkedInDateIsClosedDate) return row.checkedInDate;
+  if (row.receivedDate) return row.receivedDate;
+  if ((row.unitsReceived || 0) > 0) return row.lastUpdatedDate;
+  return null;
+}
+
+/** Closed and missing. Lost in transit can be claimed any time. An FC arrival older than 6 months cannot. */
 function claimableMissingUnits(row: ShipmentRow): number {
   const { code } = resolveRowLifecycle(row);
   if (code !== "CLOSED") return 0;
-  return Math.max(0, row.unitsMissing || 0);
+  const missing = Math.max(0, row.unitsMissing || 0);
+  if (missing <= 0) return 0;
+  if (lostBeforeArrival(row)) return missing;
+  return withinLastSixMonths(arrivalDateIso(row)) ? missing : 0;
 }
 
 function sellerCentralHost(marketplaceId: string | null): string {
@@ -223,12 +256,11 @@ function reimbursementClaimNote(row: ShipmentRow): string {
           })
           .join("\n")
       : null;
-  const lost = (row.unitsReceived || 0) === 0;
   return [
     `Shipment ${row.shipmentId}${row.shipmentName ? ` — ${row.shipmentName}` : ""}`,
     row.destinationFulfillmentCenterId ? `FC ${row.destinationFulfillmentCenterId}` : null,
     `Sent ${row.unitsSent}, received ${row.unitsReceived}, missing ${missing}.`,
-    lost ? "Status: closed. Units never checked in (lost in transit)." : "Status: closed with a receiving shortfall.",
+    lostBeforeArrival(row) ? "Status: closed. Units never arrived." : "Status: closed with a receiving shortfall.",
     skuLines,
     "",
     `Please reimburse me for ${missing} unit${missing === 1 ? "" : "s"} that were not received from shipment ${row.shipmentId}.`,
@@ -255,16 +287,11 @@ function ShipmentStatus({ row }: { row: ShipmentRow }) {
     typeof row.awaitingCheckIn === "boolean"
       ? row.awaitingCheckIn
       : code === "DELIVERED" && (row.unitsReceived || 0) === 0;
-  const missingClose = code === "CLOSED" && row.unitsMissing > 0;
-  const tone = delayed
-    ? "text-amber-600 dark:text-amber-300"
-    : missingClose
-      ? "text-rose-600 dark:text-rose-300"
-      : (LIFECYCLE_TEXT[code] ?? "text-[var(--foreground)]");
-  const dot = delayed ? "bg-amber-400" : LIFECYCLE_DOT[code];
+  const tone = LIFECYCLE_TEXT[code] ?? "text-[var(--foreground)]";
+  const dot = LIFECYCLE_DOT[code] ?? "bg-[var(--muted-foreground)]";
   const title = [
     awaitingCheckIn ? "Delivered, awaiting check-in" : null,
-    delayed ? "Past the expected delivery date" : null,
+    delayed ? "Not arrived after 2 weeks" : null,
     row.shipmentStatus ? `Amazon: ${row.shipmentStatus}` : null,
     row.transportStatus ? `Carrier: ${row.transportStatus}` : null,
   ]
@@ -276,7 +303,7 @@ function ShipmentStatus({ row }: { row: ShipmentRow }) {
       className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap text-[13px] font-medium leading-none ${tone}`}
       title={title || undefined}
     >
-      {dot ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden /> : null}
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />
       <span className="truncate">{label}</span>
     </span>
   );
