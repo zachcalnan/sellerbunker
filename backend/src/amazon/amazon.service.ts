@@ -13055,19 +13055,60 @@ export class AmazonService {
 
   private async reimbursementTotalsByShipmentId(
     userIds: string[],
+    shipments: Array<{
+      shipmentId: string;
+      createdDate: Date | null;
+      itemLines: Array<{
+        sellerSku: string;
+        quantityShipped: number;
+        quantityReceived: number;
+      }>;
+    }>,
   ): Promise<Map<string, { amount: number; currency: string }>> {
     const map = new Map<string, { amount: number; currency: string }>();
     if (userIds.length === 0) return map;
+    const add = (shipmentId: string, amount: number, currency: string) => {
+      const key = shipmentId.trim();
+      if (!key || amount === 0) return;
+      const prev = map.get(key) ?? { amount: 0, currency: currency || 'GBP' };
+      prev.amount = Math.round((prev.amount + amount) * 100) / 100;
+      map.set(key, prev);
+    };
     const rows = await this.prisma.fbaReimbursement.findMany({
-      where: { userId: { in: userIds }, referenceId: { not: '' } },
-      select: { referenceId: true, amountTotal: true, currency: true },
+      where: { userId: { in: userIds } },
+      select: {
+        referenceId: true,
+        sellerSku: true,
+        reason: true,
+        amountTotal: true,
+        currency: true,
+        approvalDate: true,
+      },
     });
     for (const row of rows) {
-      const key = row.referenceId.trim();
-      if (!key) continue;
-      const prev = map.get(key) ?? { amount: 0, currency: row.currency || 'GBP' };
-      prev.amount = Math.round((prev.amount + row.amountTotal) * 100) / 100;
-      map.set(key, prev);
+      const ref = row.referenceId.trim();
+      if (ref) {
+        add(ref, row.amountTotal, row.currency);
+        continue;
+      }
+      if (row.reason !== 'Lost_Inbound' || !row.sellerSku) continue;
+      let bestId = '';
+      let bestT = -1;
+      for (const shipment of shipments) {
+        const short = shipment.itemLines.some(
+          (line) =>
+            line.sellerSku === row.sellerSku &&
+            line.quantityShipped - line.quantityReceived > 0,
+        );
+        if (!short) continue;
+        const created = shipment.createdDate?.getTime() ?? 0;
+        if (row.approvalDate && created > row.approvalDate.getTime()) continue;
+        if (created >= bestT) {
+          bestT = created;
+          bestId = shipment.shipmentId;
+        }
+      }
+      if (bestId) add(bestId, row.amountTotal, row.currency);
     }
     return map;
   }
@@ -13092,7 +13133,7 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
-    const reimbursements = await this.reimbursementTotalsByShipmentId(userIds);
+    const reimbursements = await this.reimbursementTotalsByShipmentId(userIds, rows);
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
