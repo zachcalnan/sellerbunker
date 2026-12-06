@@ -3,6 +3,24 @@
 import { SignInButton, useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMarketplace } from "@/contexts/marketplace-context";
+import { sellerAmpSasLookupUrl } from "@/lib/selleramp";
+
+type SummaryFocus = "buyBox" | "lowestOffer" | "onMinimum" | "noBuyBox";
+
+type RunSummary = {
+  asins: number;
+  buyBox: number;
+  lowestOffer: number;
+  onMinimum: number;
+  noBuyBox: number;
+  raised: number;
+  cut: number;
+  held: number;
+  buyBoxAsins?: string[];
+  lowestOfferAsins?: string[];
+  onMinimumAsins?: string[];
+  noBuyBoxAsins?: string[];
+};
 
 type CandidateSku = {
   productId: string;
@@ -435,16 +453,8 @@ export default function RepricerPage() {
     presets: RulePresetApi[];
     activePresetId: string | null;
   }>({ presets: [], activePresetId: null });
-  const [runSummary, setRunSummary] = useState<{
-    asins: number;
-    buyBox: number;
-    lowestOffer: number;
-    onMinimum: number;
-    noBuyBox: number;
-    raised: number;
-    cut: number;
-    held: number;
-  } | null>(null);
+  const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
+  const [summaryFocus, setSummaryFocus] = useState<SummaryFocus | null>(null);
 
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
@@ -584,13 +594,32 @@ export default function RepricerPage() {
       });
       const q = query.trim();
       if (q) params.set("q", q);
-      const [candRes, selRes, sumRes] = await Promise.all([
+      const sumRes = await fetch(`${baseUrl}/api/repricer/summary`, {
+        headers,
+        cache: "no-store",
+      });
+      let nextSummary: RunSummary | null = null;
+      if (sumRes.ok) {
+        nextSummary = (await sumRes.json()) as RunSummary;
+        setRunSummary(nextSummary);
+      }
+      const focusAsins =
+        summaryFocus === "buyBox"
+          ? nextSummary?.buyBoxAsins
+          : summaryFocus === "lowestOffer"
+            ? nextSummary?.lowestOfferAsins
+            : summaryFocus === "onMinimum"
+              ? nextSummary?.onMinimumAsins
+              : summaryFocus === "noBuyBox"
+                ? nextSummary?.noBuyBoxAsins
+                : null;
+      if (focusAsins?.length) params.set("asins", focusAsins.join(","));
+      const [candRes, selRes] = await Promise.all([
         fetch(`${baseUrl}/api/repricer/candidates?${params.toString()}`, {
           headers,
           cache: "no-store",
         }),
         fetch(`${baseUrl}/api/repricer/selected`, { headers, cache: "no-store" }),
-        fetch(`${baseUrl}/api/repricer/summary`, { headers, cache: "no-store" }),
       ]);
       if (!candRes.ok || !selRes.ok) {
         throw new Error("Could not load repricer data");
@@ -611,19 +640,6 @@ export default function RepricerPage() {
         setRepricerBuild(typeof candJson.meta?.build === "string" ? candJson.meta.build : null);
       }
       setAssignments(Array.isArray(sel) ? sel : []);
-      if (sumRes.ok) {
-        const sum = (await sumRes.json()) as {
-          asins: number;
-          buyBox: number;
-          lowestOffer: number;
-          onMinimum: number;
-          noBuyBox: number;
-          raised: number;
-          cut: number;
-          held: number;
-        };
-        setRunSummary(sum);
-      }
     } catch (e) {
       const msg =
         e instanceof Error && e.message === "Failed to fetch"
@@ -636,7 +652,7 @@ export default function RepricerPage() {
     } finally {
       setLoading(false);
     }
-  }, [isSignedIn, authHeaders, baseUrl, candidatePage, query]);
+  }, [isSignedIn, authHeaders, baseUrl, candidatePage, query, summaryFocus]);
 
   const loadLogs = useCallback(async () => {
     if (!isSignedIn) return;
@@ -1738,22 +1754,39 @@ export default function RepricerPage() {
           <div className="mt-3 grid grid-cols-2 gap-2">
             {(
               [
-                ["Buy box", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
-                ["Lowest offer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
-                ["On minimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
-                ["No buy box", runSummary?.noBuyBox, "text-[var(--foreground)]"],
+                ["Buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
+                ["Lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
+                ["On minimum", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
+                ["No buy box", "noBuyBox", runSummary?.noBuyBox, "text-[var(--foreground)]"],
               ] as const
-            ).map(([label, value, tone]) => (
-              <div
-                key={label}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--background)]/40 px-3 py-2"
-              >
-                <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
-                  {value ?? "—"}
-                </div>
-                <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">{label}</div>
-              </div>
-            ))}
+            ).map(([label, key, value, tone]) => {
+              const active = summaryFocus === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setCandidatePage(1);
+                    setSummaryFocus((prev) => (prev === key ? null : key));
+                  }}
+                  className={`rounded-xl border px-3 py-2 text-left transition ${
+                    active
+                      ? "border-sb-accent bg-sb-accent/10 ring-1 ring-sb-accent/40"
+                      : "border-[var(--surface-border)] bg-[var(--background)]/40 hover:bg-[var(--foreground)]/5"
+                  }`}
+                  title={
+                    active
+                      ? "Show all SKUs again"
+                      : `Show only ASINs in ${label.toLowerCase()}`
+                  }
+                >
+                  <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
+                    {value ?? "—"}
+                  </div>
+                  <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">{label}</div>
+                </button>
+              );
+            })}
           </div>
           <p className="mt-3 text-[11px] text-[var(--muted-foreground)]">
             Last pass{" "}
@@ -1781,7 +1814,15 @@ export default function RepricerPage() {
         <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--background)]/50 px-3 py-2 text-sm">
-              All listings (sorted by available stock). Search or paginate to find a SKU.
+              {summaryFocus === "buyBox"
+                ? "Showing ASINs winning the buy box. Click Buy box again to clear."
+                : summaryFocus === "lowestOffer"
+                  ? "Showing ASINs matching the lowest offer. Click Lowest offer again to clear."
+                  : summaryFocus === "onMinimum"
+                    ? "Showing ASINs on their minimum. Click On minimum again to clear."
+                    : summaryFocus === "noBuyBox"
+                      ? "Showing ASINs with no buy box. Click No buy box again to clear."
+                      : "All listings (sorted by available stock). Search or paginate to find a SKU."}
             </div>
             <input
               value={query}
@@ -1948,12 +1989,24 @@ export default function RepricerPage() {
                             </span>
                           ) : null}
                           {c.asin ? (
-                            <span
-                              className="font-mono text-xs text-[var(--muted-foreground)]"
-                              title={c.asin}
-                            >
-                              ASIN {c.asin}
-                            </span>
+                            <>
+                              <span
+                                className="font-mono text-xs text-[var(--muted-foreground)]"
+                                title={c.asin}
+                              >
+                                ASIN {c.asin}
+                              </span>
+                              <a
+                                href={sellerAmpSasLookupUrl(c.asin)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="shrink-0 text-xs font-semibold text-sb-accent hover:underline"
+                                title="Open in SellerAmp SAS"
+                              >
+                                SAS
+                              </a>
+                            </>
                           ) : (
                             <span className="text-xs text-[var(--muted-foreground)]">
                               ASIN —

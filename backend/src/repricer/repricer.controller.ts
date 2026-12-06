@@ -32,14 +32,20 @@ export class RepricerController {
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
     @Query('q') q?: string,
+    @Query('asins') asinsRaw?: string,
   ) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    const asins = (asinsRaw ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     return this.repricer.listCandidates(req.user.orgId, {
       page: page != null ? Number(page) : undefined,
       pageSize: pageSize != null ? Number(pageSize) : undefined,
       q: q ?? undefined,
+      asins: asins.length ? asins : undefined,
     });
   }
 

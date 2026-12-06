@@ -68,7 +68,7 @@ export class RepricerService {
 
   async listCandidates(
     orgId: string,
-    opts?: { page?: number; pageSize?: number; q?: string },
+    opts?: { page?: number; pageSize?: number; q?: string; asins?: string[] },
   ): Promise<{
     meta: { build: string };
     items: Array<{
@@ -276,10 +276,21 @@ export class RepricerService {
       return b.totalQty - a.totalQty;
     });
 
+    const asinFilter = new Set(
+      (opts?.asins ?? [])
+        .map((a) => String(a ?? '').trim().toUpperCase())
+        .filter((a) => a.length > 0),
+    );
     const q = (opts?.q ?? '').trim().toLowerCase();
     let list = listable;
+    if (asinFilter.size > 0) {
+      list = list.filter((c) => {
+        const asin = String(c.asin ?? '').trim().toUpperCase();
+        return asin.length > 0 && asinFilter.has(asin);
+      });
+    }
     if (q) {
-      list = listable.filter((c) => {
+      list = list.filter((c) => {
         return (
           c.sku.toLowerCase().includes(q) ||
           (c.asin ?? '').toLowerCase().includes(q) ||
@@ -1356,6 +1367,10 @@ export class RepricerService {
       raised: 0,
       cut: 0,
       held: 0,
+      buyBoxAsins: [] as string[],
+      lowestOfferAsins: [] as string[],
+      onMinimumAsins: [] as string[],
+      noBuyBoxAsins: [] as string[],
     };
     if (!ids.length) return summary;
 
@@ -1421,14 +1436,27 @@ export class RepricerService {
 
     for (const asin of new Set(asinOf.values())) {
       const stat = byAsin.get(asin) ?? { pos: 'other' as Pos, move: 'held' as Move };
-      if (stat.pos === 'buyBox') summary.buyBox += 1;
-      else if (stat.pos === 'lowest') summary.lowestOffer += 1;
-      else if (stat.pos === 'floor') summary.onMinimum += 1;
-      else if (stat.pos === 'noBuyBox') summary.noBuyBox += 1;
+      if (stat.pos === 'buyBox') {
+        summary.buyBox += 1;
+        summary.buyBoxAsins.push(asin);
+      } else if (stat.pos === 'lowest') {
+        summary.lowestOffer += 1;
+        summary.lowestOfferAsins.push(asin);
+      } else if (stat.pos === 'floor') {
+        summary.onMinimum += 1;
+        summary.onMinimumAsins.push(asin);
+      } else if (stat.pos === 'noBuyBox') {
+        summary.noBuyBox += 1;
+        summary.noBuyBoxAsins.push(asin);
+      }
       if (stat.move === 'raised') summary.raised += 1;
       else if (stat.move === 'cut') summary.cut += 1;
       else summary.held += 1;
     }
+    summary.buyBoxAsins.sort();
+    summary.lowestOfferAsins.sort();
+    summary.onMinimumAsins.sort();
+    summary.noBuyBoxAsins.sort();
     return summary;
   }
 
