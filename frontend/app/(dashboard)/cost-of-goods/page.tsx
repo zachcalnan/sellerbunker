@@ -317,35 +317,6 @@ function CostOfGoodsInner() {
     }
   };
 
-  const downloadAmazonSourcingCost = async () => {
-    setError(null);
-    try {
-      const token = await getToken({ template: "backend" });
-      const url = new URL(
-        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost.txt`,
-      );
-      if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
-      const res = await fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          ...getDevImpersonationHeaders(devImpersonate),
-          ...(selectedMarketplaceId
-            ? { "x-marketplace-id": selectedMarketplaceId }
-            : {}),
-        },
-      });
-      if (!res.ok) throw new Error("Could not build the Amazon sourcing-cost file.");
-      const blob = await res.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "sourcing-cost.txt";
-      a.click();
-      URL.revokeObjectURL(a.href);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not download the file.");
-    }
-  };
-
   const load = async () => {
     setLoading(true);
     setError(null);
@@ -1591,13 +1562,6 @@ function CostOfGoodsInner() {
                 await load();
               }}
             />
-            <button
-              type="button"
-              onClick={() => void downloadAmazonSourcingCost()}
-              className="cursor-pointer rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
-            >
-              Download .txt
-            </button>
             <a
               href={`microsoft-edge:https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
               target="_blank"
