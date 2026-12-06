@@ -25,6 +25,7 @@ import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { PushModule } from '../push/push.module';
 import { KeepaClient } from './keepa.client';
 import { DealCheckService } from './deal-check.service';
+import { FbaReimbursementSyncScheduler } from './fba-reimbursement-sync.scheduler';
 
 @Module({
   imports: [
@@ -60,6 +61,7 @@ import { DealCheckService } from './deal-check.service';
     StockCostSheetReadService,
     KeepaClient,
     DealCheckService,
+    FbaReimbursementSyncScheduler,
   ],
   exports: [
     AmazonService,
