@@ -14,7 +14,7 @@ interface AmazonSyncJobData {
   orgId?: string;
 }
 
-@Processor('amazon-sync')
+@Processor('amazon-sync', { lockDuration: 180_000 })
 export class AmazonSyncProcessor extends WorkerHost {
   private readonly logger = new Logger(AmazonSyncProcessor.name);
   constructor(
@@ -521,6 +521,26 @@ export class AmazonSyncProcessor extends WorkerHost {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           this.logger.warn(`[AmazonSync] orders-batch-sync failed (userId=${userId}): ${msg}`);
+        }
+      }
+    }
+
+    if (job.name === 'reimbursements-sync') {
+      this.logger.log('[AmazonSync] Running FBA reimbursements sync');
+      const orgIds = await this.amazonSyncService.findAmazonOrgIdsForScheduledSync();
+      for (const orgId of orgIds) {
+        if (await this.shouldSkipOrgForBatch(orgId)) continue;
+        const member = await this.prisma.organizationMembership.findFirst({
+          where: { orgId },
+          select: { userId: true },
+        });
+        try {
+          await this.amazonService.syncFbaReimbursements(orgId, member?.userId);
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.logger.error(
+            `[AmazonSync] Reimbursements sync failed for org ${orgId}: ${msg}`,
+          );
         }
       }
     }

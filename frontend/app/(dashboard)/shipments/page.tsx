@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth, SignedIn, SignedOut } from "@clerk/nextjs";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useDisplaySettings } from "@/contexts/display-settings-context";
 import { useMarketplace } from "@/contexts/marketplace-context";
@@ -781,23 +781,6 @@ export default function ShipmentsPage() {
     void load();
     void loadCarrierCosts();
   }, [isSignedIn, load, loadCarrierCosts]);
-
-  const reimbursementSyncStarted = useRef(false);
-  useEffect(() => {
-    if (!isSignedIn || reimbursementSyncStarted.current) return;
-    reimbursementSyncStarted.current = true;
-    void (async () => {
-      try {
-        const url = new URL(`${baseUrl}/api/amazon/shipments/reimbursements/sync`);
-        if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
-        const res = await fetch(url.toString(), { method: "POST", headers: await authHeaders() });
-        if (!res.ok) return;
-        await load();
-      } catch {
-        /* shipments still load without the badge */
-      }
-    })();
-  }, [authHeaders, baseUrl, devImpersonate, isSignedIn, load]);
 
   const loadShipmentDetail = useCallback(
     async (row: ShipmentRow) => {

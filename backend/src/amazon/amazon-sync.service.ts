@@ -228,6 +228,32 @@ export class AmazonSyncService implements OnModuleInit {
       'purchase-sheet-stage-sync',
       purchaseSheetStageEveryMs,
     );
+    const reimbursementsEveryMs =
+      Number(process.env.AMAZON_REIMBURSEMENTS_SYNC_EVERY_MS) || 60 * 60 * 1000;
+    await this.removeRepeatablesNamedExcept(
+      this.queue,
+      'reimbursements-sync',
+      reimbursementsEveryMs,
+    );
+    await this.queue.add(
+      'reimbursements-sync',
+      {},
+      {
+        repeat: { every: reimbursementsEveryMs },
+        jobId: 'reimbursements-sync',
+      },
+    );
+    await this.queue.add(
+      'reimbursements-sync',
+      {},
+      {
+        jobId: `reimbursements-sync-startup-${Date.now()}`,
+        delay: 20_000,
+        removeOnComplete: true,
+        removeOnFail: 50,
+      },
+    );
+
     await this.queue.add(
       'purchase-sheet-stage-sync',
       {},

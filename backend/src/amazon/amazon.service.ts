@@ -12911,7 +12911,7 @@ export class AmazonService {
     const fresh = await this.prisma.fbaReimbursement.findFirst({
       where: {
         userId: { in: userIds.length > 0 ? userIds : ['__none__'] },
-        updatedAt: { gte: new Date(Date.now() - 6 * 60 * 60 * 1000) },
+        updatedAt: { gte: new Date(Date.now() - 50 * 60 * 1000) },
       },
       select: { id: true },
     });
