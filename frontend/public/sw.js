@@ -1,4 +1,4 @@
-/* SellerBunker web push service worker — v21 (dashboard summary unblock; clear stale shells) */
+/* SellerBunker web push service worker — v22 (mobile nav parity + prep center; clear stale shells) */
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
