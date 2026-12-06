@@ -12922,7 +12922,12 @@ export class AmazonService {
     const credentials = await this.getAmazonCredentialsForOrg(orgId, account.userId);
     const end = new Date();
     const start = new Date(end.getTime() - 365 * 24 * 60 * 60 * 1000);
-    const marketplaceIds = this.spApiClient.reportMarketplaceIds(credentials.region);
+    // One marketplace per request. A mixed list is rejected when the seller
+    // is not registered in every id (Ireland was failing the whole report).
+    const marketplaceIds =
+      credentials.region === 'eu'
+        ? ['A1F83G8C2ARO7P']
+        : [this.spApiClient.reportMarketplaceIds(credentials.region)[0]];
     const created = (await this.spApiClient.createReport(credentials, {
       reportType: 'GET_FBA_REIMBURSEMENTS_DATA',
       dataStartTime: start.toISOString(),
