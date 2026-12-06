@@ -12884,6 +12884,189 @@ export class AmazonService {
     );
   }
 
+  private reimbursementSyncInflight = new Map<string, Promise<{ rows: number; skipped: boolean }>>();
+
+  /**
+   * Pull Amazon's FBA reimbursements report and store rows. Lost-inbound payments
+   * use the FBA shipment id in amazon-order-id, which is how the shipments list matches them.
+   */
+  async syncFbaReimbursements(
+    orgId: string,
+    preferredUserId?: string,
+  ): Promise<{ rows: number; skipped: boolean }> {
+    const existing = this.reimbursementSyncInflight.get(orgId);
+    if (existing) return existing;
+    const job = this.syncFbaReimbursementsOnce(orgId, preferredUserId).finally(() => {
+      this.reimbursementSyncInflight.delete(orgId);
+    });
+    this.reimbursementSyncInflight.set(orgId, job);
+    return job;
+  }
+
+  private async syncFbaReimbursementsOnce(
+    orgId: string,
+    preferredUserId?: string,
+  ): Promise<{ rows: number; skipped: boolean }> {
+    const userIds = await this.getOrgAmazonShipmentReadUserIds(orgId);
+    const fresh = await this.prisma.fbaReimbursement.findFirst({
+      where: {
+        userId: { in: userIds.length > 0 ? userIds : ['__none__'] },
+        updatedAt: { gte: new Date(Date.now() - 6 * 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (fresh) return { rows: 0, skipped: true };
+
+    const account = await this.findAmazonSellerAccountForOrg(orgId, preferredUserId);
+    if (!account) return { rows: 0, skipped: true };
+    const credentials = await this.getAmazonCredentialsForOrg(orgId, account.userId);
+    const end = new Date();
+    const start = new Date(end.getTime() - 365 * 24 * 60 * 60 * 1000);
+    const marketplaceIds = this.spApiClient.reportMarketplaceIds(credentials.region);
+    const created = (await this.spApiClient.createReport(credentials, {
+      reportType: 'GET_FBA_REIMBURSEMENTS_DATA',
+      dataStartTime: start.toISOString(),
+      dataEndTime: end.toISOString(),
+      marketplaceIds,
+    })) as { reportId?: string };
+    const reportId = created?.reportId;
+    if (!reportId) throw new Error('Amazon did not return a reimbursements report id.');
+
+    let documentId: string | null = null;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const report = (await this.spApiClient.getReport(credentials, reportId)) as {
+        processingStatus?: string;
+        reportDocumentId?: string;
+      };
+      const status = report?.processingStatus ?? '';
+      if (status === 'DONE') {
+        documentId = report.reportDocumentId ?? null;
+        break;
+      }
+      if (status === 'CANCELLED' || status === 'FATAL') {
+        throw new Error(`Amazon reimbursements report ${status}.`);
+      }
+    }
+    if (!documentId) throw new Error('Amazon reimbursements report timed out.');
+
+    const doc = (await this.spApiClient.getReportDocument(credentials, documentId)) as {
+      url?: string;
+      compressionAlgorithm?: string | null;
+    };
+    if (!doc?.url) throw new Error('Amazon reimbursements report had no download url.');
+    const text = await this.spApiClient.downloadReportText(doc.url, doc.compressionAlgorithm);
+    const parsed = this.dedupeFbaReimbursementRows(this.parseFbaReimbursementsReport(text));
+    await this.prisma.$transaction([
+      this.prisma.fbaReimbursement.deleteMany({ where: { userId: account.userId } }),
+      ...(parsed.length
+        ? [
+            this.prisma.fbaReimbursement.createMany({
+              data: parsed.map((row) => ({ ...row, userId: account.userId })),
+            }),
+          ]
+        : []),
+    ]);
+    this.logger.log(
+      `[reimbursements] stored ${parsed.length} row(s) for user ${account.userId}`,
+    );
+    return { rows: parsed.length, skipped: false };
+  }
+
+  private parseFbaReimbursementsReport(text: string): Array<{
+    reimbursementId: string;
+    reason: string;
+    referenceId: string;
+    sellerSku: string;
+    amountTotal: number;
+    currency: string;
+    approvalDate: Date | null;
+  }> {
+    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    if (lines.length < 2) return [];
+    const header = lines[0].split('\t').map((h) => h.trim().toLowerCase());
+    const idx = (name: string) => header.indexOf(name);
+    const iId = idx('reimbursement-id');
+    const iReason = idx('reason');
+    const iRef = idx('amazon-order-id');
+    const iSku = idx('sku');
+    const iAmount = idx('amount-total');
+    const iCurrency = idx('currency-unit');
+    const iDate = idx('approval-date');
+    if (iId < 0 || iAmount < 0) return [];
+    const out: Array<{
+      reimbursementId: string;
+      reason: string;
+      referenceId: string;
+      sellerSku: string;
+      amountTotal: number;
+      currency: string;
+      approvalDate: Date | null;
+    }> = [];
+    for (const line of lines.slice(1)) {
+      const cols = line.split('\t');
+      const reimbursementId = (cols[iId] ?? '').trim();
+      if (!reimbursementId) continue;
+      const amount = parseFloat((cols[iAmount] ?? '').replace(/[,£$€\s]/g, ''));
+      const approvalRaw = iDate >= 0 ? (cols[iDate] ?? '').trim() : '';
+      const approvalDate = approvalRaw ? new Date(approvalRaw) : null;
+      out.push({
+        reimbursementId,
+        reason: iReason >= 0 ? (cols[iReason] ?? '').trim() : '',
+        referenceId: iRef >= 0 ? (cols[iRef] ?? '').trim() : '',
+        sellerSku: iSku >= 0 ? (cols[iSku] ?? '').trim() : '',
+        amountTotal: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0,
+        currency: (iCurrency >= 0 ? (cols[iCurrency] ?? '').trim() : '') || 'GBP',
+        approvalDate:
+          approvalDate && !Number.isNaN(approvalDate.getTime()) ? approvalDate : null,
+      });
+    }
+    return out;
+  }
+
+  private dedupeFbaReimbursementRows(
+    rows: Array<{
+      reimbursementId: string;
+      reason: string;
+      referenceId: string;
+      sellerSku: string;
+      amountTotal: number;
+      currency: string;
+      approvalDate: Date | null;
+    }>,
+  ) {
+    const map = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      const key = `${row.reimbursementId}\0${row.sellerSku}\0${row.referenceId}`;
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, row);
+        continue;
+      }
+      prev.amountTotal = Math.round((prev.amountTotal + row.amountTotal) * 100) / 100;
+    }
+    return [...map.values()];
+  }
+
+  private async reimbursementTotalsByShipmentId(
+    userIds: string[],
+  ): Promise<Map<string, { amount: number; currency: string }>> {
+    const map = new Map<string, { amount: number; currency: string }>();
+    if (userIds.length === 0) return map;
+    const rows = await this.prisma.fbaReimbursement.findMany({
+      where: { userId: { in: userIds }, referenceId: { not: '' } },
+      select: { referenceId: true, amountTotal: true, currency: true },
+    });
+    for (const row of rows) {
+      const key = row.referenceId.trim();
+      if (!key) continue;
+      const prev = map.get(key) ?? { amount: 0, currency: row.currency || 'GBP' };
+      prev.amount = Math.round((prev.amount + row.amountTotal) * 100) / 100;
+      map.set(key, prev);
+    }
+    return map;
+  }
+
   async listShipments(orgId: string, marketplaceId?: string) {
     const userIds = await this.getOrgAmazonShipmentReadUserIds(orgId);
     const rows = await this.loadOrgShipmentRowsForList(userIds);
@@ -12904,16 +13087,20 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
+    const reimbursements = await this.reimbursementTotalsByShipmentId(userIds);
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
       const items = s.itemLines.map((line) =>
         this.mapShipmentItemLineDto(line, productBySku, productByAsin),
       );
+      const paid = reimbursements.get(s.shipmentId);
       return {
         ...this.mapShipmentRow({ ...resolved, _count: { itemLines: items.length } }),
         items,
         itemLineCount: items.length,
+        reimbursementAmount: paid && paid.amount !== 0 ? paid.amount : null,
+        reimbursementCurrency: paid && paid.amount !== 0 ? paid.currency : null,
       };
     });
     /** Shipment age for ordering — created date only, not DB sync time (updatedAt). */

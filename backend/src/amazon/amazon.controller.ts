@@ -1355,6 +1355,15 @@ ping() {
     return this.amazonService.listShipments(req.user.orgId, req.user.marketplaceId);
   }
 
+  /** Pull the FBA reimbursements report and match Lost_Inbound payments onto shipment ids. */
+  @UseGuards(ClerkAuthGuard)
+  @Post('shipments/reimbursements/sync')
+  async syncFbaReimbursements(
+    @Req() req: { user: { orgId: string; userId: string } },
+  ) {
+    return this.amazonService.syncFbaReimbursements(req.user.orgId, req.user.userId);
+  }
+
   /**
    * Summary of missing units from FBA shipments (for topbar notification).
    * Example: GET /api/amazon/shipments/missing-summary

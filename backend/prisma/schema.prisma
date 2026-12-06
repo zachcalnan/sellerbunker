@@ -41,6 +41,7 @@ model User {
   pushSubscriptions PushSubscription[]
   pushAlerts        PushAlert[]
   reminders         Reminder[]
+  fbaReimbursements FbaReimbursement[]
 
   @@map("users")
 }
@@ -531,6 +532,26 @@ model Shipment {
   @@unique([userId, shipmentId])
   @@index([userId])
   @@map("shipments")
+}
+
+/// One Amazon FBA reimbursements-report row. Lost inbound rows use the FBA shipment id as referenceId.
+model FbaReimbursement {
+  id              String    @id @default(uuid())
+  userId          String    @map("user_id")
+  reimbursementId String    @map("reimbursement_id")
+  reason          String    @default("")
+  referenceId     String    @default("") @map("reference_id")
+  sellerSku       String    @default("") @map("seller_sku")
+  amountTotal     Float     @default(0) @map("amount_total")
+  currency        String    @default("GBP")
+  approvalDate    DateTime? @map("approval_date")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, reimbursementId, sellerSku, referenceId])
+  @@index([userId, referenceId])
+  @@map("fba_reimbursements")
 }
 
 model ShipmentItemLine {

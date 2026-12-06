@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as https from 'https';
 import * as crypto from 'crypto';
+import * as zlib from 'zlib';
 
 export type SpApiRegion = 'na' | 'eu' | 'fe';
 
@@ -802,6 +803,73 @@ export class AmazonSpApiClient {
       method: 'GET',
       path: '/inbound/fba/2024-03-20/inboundPlans',
       query,
+    });
+  }
+
+  reportMarketplaceIds(region: SpApiRegion): string[] {
+    return this.defaultMarketplaceIdsForRegion(region);
+  }
+
+  /**
+   * Reports API: GET_FBA_REIMBURSEMENTS_DATA and other report types.
+   * POST /reports/2021-06-30/reports
+   */
+  async createReport(
+    credentials: SpApiCredentials,
+    body: {
+      reportType: string;
+      dataStartTime: string;
+      dataEndTime: string;
+      marketplaceIds: string[];
+    },
+  ): Promise<unknown> {
+    return this.signedSpApiRequest(credentials, {
+      method: 'POST',
+      path: '/reports/2021-06-30/reports',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async getReport(credentials: SpApiCredentials, reportId: string): Promise<unknown> {
+    return this.signedSpApiRequest(credentials, {
+      method: 'GET',
+      path: `/reports/2021-06-30/reports/${encodeURIComponent(reportId)}`,
+    });
+  }
+
+  async getReportDocument(
+    credentials: SpApiCredentials,
+    reportDocumentId: string,
+  ): Promise<unknown> {
+    return this.signedSpApiRequest(credentials, {
+      method: 'GET',
+      path: `/reports/2021-06-30/documents/${encodeURIComponent(reportDocumentId)}`,
+    });
+  }
+
+  /** Report documents are pre-signed URLs, not SigV4 calls. */
+  downloadReportText(url: string, compressionAlgorithm?: string | null): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const req = https.get(url, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(chunk as Buffer));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+            reject(new Error(`Report download failed (${res.statusCode})`));
+            return;
+          }
+          if ((compressionAlgorithm ?? '').toUpperCase() === 'GZIP') {
+            zlib.gunzip(buf, (err, out) => {
+              if (err) reject(err);
+              else resolve(out.toString('utf8'));
+            });
+            return;
+          }
+          resolve(buf.toString('utf8'));
+        });
+      });
+      req.on('error', reject);
     });
   }
 

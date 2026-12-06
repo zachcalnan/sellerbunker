@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuth, SignedIn, SignedOut } from "@clerk/nextjs";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useDisplaySettings } from "@/contexts/display-settings-context";
 import { useMarketplace } from "@/contexts/marketplace-context";
@@ -55,6 +55,8 @@ type ShipmentRow = {
   receivedDate?: string | null;
   itemLineCount?: number;
   items?: ShipmentItemLine[];
+  reimbursementAmount?: number | null;
+  reimbursementCurrency?: string | null;
 };
 
 type CarrierCostMonth = {
@@ -496,6 +498,27 @@ function ShipmentItemThumbnails({
   );
 }
 
+function ReimbursedEmblem({ row }: { row: ShipmentRow }) {
+  const amount = row.reimbursementAmount;
+  if (amount == null || amount === 0) return null;
+  const currency = row.reimbursementCurrency || "GBP";
+  let formatted = `${currency} ${amount.toFixed(2)}`;
+  try {
+    formatted = new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(amount);
+  } catch {
+    /* keep the plain amount */
+  }
+  return (
+    <span
+      title="Amazon paid this amount for this shipment"
+      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-1.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-300"
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
+      Reimbursed {formatted}
+    </span>
+  );
+}
+
 function ClaimEmblem({
   row,
   marketplaceId,
@@ -759,6 +782,23 @@ export default function ShipmentsPage() {
     void loadCarrierCosts();
   }, [isSignedIn, load, loadCarrierCosts]);
 
+  const reimbursementSyncStarted = useRef(false);
+  useEffect(() => {
+    if (!isSignedIn || reimbursementSyncStarted.current) return;
+    reimbursementSyncStarted.current = true;
+    void (async () => {
+      try {
+        const url = new URL(`${baseUrl}/api/amazon/shipments/reimbursements/sync`);
+        if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+        const res = await fetch(url.toString(), { method: "POST", headers: await authHeaders() });
+        if (!res.ok) return;
+        await load();
+      } catch {
+        /* shipments still load without the badge */
+      }
+    })();
+  }, [authHeaders, baseUrl, devImpersonate, isSignedIn, load]);
+
   const loadShipmentDetail = useCallback(
     async (row: ShipmentRow) => {
       setDetailLoadingId(row.shipmentId);
@@ -988,6 +1028,7 @@ export default function ShipmentsPage() {
                                     marketplaceId={selectedMarketplaceId}
                                     onCopied={setNotice}
                                   />
+                                  <ReimbursedEmblem row={r} />
                                 </div>
                                 <div className="mt-1.5">
                                   <ShipmentStatus row={r} />
@@ -1149,6 +1190,7 @@ export default function ShipmentsPage() {
                                     marketplaceId={selectedMarketplaceId}
                                     onCopied={setNotice}
                                   />
+                                  <ReimbursedEmblem row={r} />
                                 </div>
                                 <div className="truncate text-[11px] text-[var(--muted-foreground)]">
                                   {r.destinationFulfillmentCenterId ?? "—"}
