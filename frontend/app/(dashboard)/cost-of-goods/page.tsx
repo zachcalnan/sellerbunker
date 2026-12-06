@@ -244,7 +244,16 @@ function CostOfGoodsInner() {
     setNotice(null);
     try {
       const token = await getToken({ template: "backend" });
-      const text = await file.text();
+      const excel = /\.xlsx?$/i.test(file.name);
+      let text = "";
+      if (excel) {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        text = XLSX.utils.sheet_to_csv(sheet, { FS: "\t" });
+      } else {
+        text = await file.text();
+      }
       const res = await fetch(
         `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost/fill`,
         {
@@ -268,15 +277,39 @@ function CostOfGoodsInner() {
       }
       const payload = (await res.json()) as { text?: string; filled?: number };
       const filled = payload.filled ?? 0;
-      const blob = new Blob([payload.text ?? ""], { type: "text/plain" });
+      const filledText = payload.text ?? "";
+      let blob: Blob;
+      let downloadName = "sourcing-cost.txt";
+      if (excel) {
+        const XLSX = await import("xlsx");
+        const aoa = filledText
+          .split(/\r?\n/)
+          .filter((line) => line.length > 0)
+          .map((line, rowIndex) =>
+            line.split("\t").map((cell) => {
+              if (rowIndex === 0) return cell;
+              const n = Number(cell);
+              return cell !== "" && Number.isFinite(n) && /^-?\d+(\.\d+)?$/.test(cell) ? n : cell;
+            }),
+          );
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "Part_1");
+        const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+        blob = new Blob([out], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        });
+        downloadName = "sourcing-cost.xlsx";
+      } else {
+        blob = new Blob([filledText], { type: "text/plain" });
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "sourcing-cost.txt";
+      a.download = downloadName;
       a.click();
       URL.revokeObjectURL(a.href);
       setNotice(
         filled > 0
-          ? `Filled ${filled} cost${filled === 1 ? "" : "s"}. Upload sourcing-cost.txt on Amazon.`
+          ? `Filled ${filled} cost${filled === 1 ? "" : "s"}. Upload the downloaded file on Amazon.`
           : "No ASIN in that file matched a saved unit cost.",
       );
     } catch (e) {
@@ -1590,11 +1623,11 @@ function CostOfGoodsInner() {
             Drop Amazon’s sourcing cost file here
           </span>
           <span className="mt-1 text-xs text-[var(--muted-foreground)]">
-            Seller New Cost is filled from your unit cost for each ASIN. The file downloads again for you to upload.
+            Use the Excel file from Amazon. Seller New Cost is filled from your unit cost, then the file downloads again.
           </span>
           <input
             type="file"
-            accept=".txt,.tsv,.csv,text/plain"
+            accept=".xlsx,.xls,.txt,.tsv,.csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="sr-only"
             onChange={(e) => {
               const file = e.target.files?.[0];
