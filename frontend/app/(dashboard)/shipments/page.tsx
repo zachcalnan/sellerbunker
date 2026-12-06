@@ -198,13 +198,14 @@ function lostBeforeArrival(row: ShipmentRow): boolean {
 
 /**
  * Date Amazon's nine-month investigation window is measured from.
- * Prefer FC arrival. When that was never recorded, use when the shipment was created
- * so an old shipment with no arrival date is not left claimable after the window has expired.
+ * Prefer FC arrival or a real check-in. Otherwise use the closed date.
  */
 function claimWindowStartIso(row: ShipmentRow): string | null {
   if (row.deliveryDate) return row.deliveryDate;
   if (row.checkedInDate && !row.checkedInDateIsClosedDate) return row.checkedInDate;
   if (row.receivedDate) return row.receivedDate;
+  if (row.checkedInDate && row.checkedInDateIsClosedDate) return row.checkedInDate;
+  if (row.damageClosedDate) return row.damageClosedDate;
   return row.createdDate;
 }
 
