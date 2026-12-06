@@ -239,49 +239,6 @@ function CostOfGoodsInner() {
     });
   };
 
-  const fillAmazonSourcingFile = async (file: File) => {
-    setError(null);
-    setNotice(null);
-    try {
-      const token = await getToken({ template: "backend" });
-      const text = await file.text();
-      const res = await fetch(
-        `${baseUrl}/api/amazon/cost-of-goods/amazon-sourcing-cost/fill`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            ...getDevImpersonationHeaders(devImpersonate),
-            ...(selectedMarketplaceId
-              ? { "x-marketplace-id": selectedMarketplaceId }
-              : {}),
-          },
-          body: JSON.stringify({ text }),
-        },
-      );
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(body.message ?? "Could not fill that file.");
-      }
-      const payload = (await res.json()) as { text?: string; filled?: number };
-      const filled = payload.filled ?? 0;
-      const blob = new Blob([payload.text ?? ""], { type: "text/plain" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "sourcing-cost.txt";
-      a.click();
-      URL.revokeObjectURL(a.href);
-      setNotice(
-        filled > 0
-          ? `Filled ${filled} cost${filled === 1 ? "" : "s"}. Upload sourcing-cost.txt on the Seller Central page.`
-          : "No matching ASIN or FNSKU in that file had a saved unit cost.",
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not fill that file.");
-    }
-  };
-
   const downloadAmazonSourcingCost = async () => {
     setError(null);
     try {
@@ -1563,26 +1520,13 @@ function CostOfGoodsInner() {
             >
               Download .txt
             </button>
-            <label className="cursor-pointer rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5">
-              Fill Amazon’s file
-              <input
-                type="file"
-                accept=".txt,.tsv,.csv,text/plain"
-                className="sr-only"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (file) void fillAmazonSourcingFile(file);
-                }}
-              />
-            </label>
             <a
               href={`microsoft-edge:https://${sellerCentralHost(selectedMarketplaceId)}/inventory-reimbursement/cost-management`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-2 text-sm font-medium text-[var(--foreground)] hover:bg-[var(--foreground)]/5"
+              className="inline-flex items-center rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-black hover:bg-amber-400"
             >
-              Open in Edge
+              Amazon bulk cost upload
             </a>
           </div>
         </div>
