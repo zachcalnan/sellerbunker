@@ -45,14 +45,13 @@ type Payload = {
 };
 
 type SortKey = "daysAtPrep" | "qtyUnshipped" | "productName" | "dateReceived" | "asin";
-type FilterKey = "open" | "not_arrived" | "not_shipped" | "closed" | "all";
+type FilterKey = "not_arrived" | "not_shipped" | "closed" | "all";
 
 const FILTERS: { id: FilterKey; label: string }[] = [
-  { id: "open", label: "Still open" },
+  { id: "all", label: "All" },
   { id: "not_arrived", label: "Not arrived" },
   { id: "not_shipped", label: "Not shipped" },
   { id: "closed", label: "Closed" },
-  { id: "all", label: "All" },
 ];
 
 const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
@@ -71,7 +70,7 @@ export default function PrepCenterPage() {
   const { isSignedIn, getToken } = useAuth();
   const searchParams = useSearchParams();
   const devImpersonate = searchParams.get("impersonate");
-  const [filter, setFilter] = useState<FilterKey>("open");
+  const [filter, setFilter] = useState<FilterKey>("all");
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -115,7 +114,7 @@ export default function PrepCenterPage() {
       if (filter === "not_arrived") return r.stage === "not_arrived";
       if (filter === "not_shipped") return r.stage === "at_prep";
       if (filter === "closed") return r.stage === "closed";
-      return r.stage !== "closed";
+      return true;
     });
     const dir = sortDir === "asc" ? 1 : -1;
     list.sort((a, b) => {
