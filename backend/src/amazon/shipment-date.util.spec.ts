@@ -123,6 +123,6 @@ describe('extractTransportDatesFromPayload', () => {
       },
     });
     expect(result.pickup?.toISOString()).toBe('2025-04-01T12:00:00.000Z');
-    expect(result.delivery?.toISOString()).toBe('2025-04-05T09:00:00.000Z');
+    expect(result.delivery).toBeNull();
   });
 });

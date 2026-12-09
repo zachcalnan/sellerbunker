@@ -13236,7 +13236,11 @@ export class AmazonService {
     });
     const delayed = isFbaShipmentDelayed({
       shipmentStatus: s.shipmentStatus,
-      deliveryDate: s.deliveryDate,
+      deliveryDate: ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
+        lifecycle.code,
+      )
+        ? s.deliveryDate
+        : null,
       pickupDate: s.pickupDate ?? s.createdDate,
       unitsReceived: s.unitsReceived,
     });
@@ -13272,14 +13276,27 @@ export class AmazonService {
       unitsMissing: s.unitsMissing,
       pickupDate: s.pickupDate?.toISOString() ?? null,
       transportStatus: s.transportStatus ?? null,
-      deliveryDate: s.deliveryDate?.toISOString() ?? null,
+      deliveryDate: ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
+        lifecycle.code,
+      )
+        ? (s.deliveryDate?.toISOString() ?? null)
+        : null,
       damageClosedDate: s.damageClosedDate?.toISOString() ?? null,
       checkInDurationDays,
-      checkedInDate: checkedInDateReal?.toISOString() ?? null,
-      checkedInDateIsClosedDate:
-        checkedInDateReal != null ? checkedInDateIsClosedDate : null,
+      checkedInDate: ['CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
+        ? (checkedInDateReal?.toISOString() ?? null)
+        : null,
+      checkedInDateIsClosedDate: ['CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
+        lifecycle.code,
+      )
+        ? checkedInDateReal != null
+          ? checkedInDateIsClosedDate
+          : null
+        : null,
       checkedInDateSource,
-      receivedDate: receivedDate?.toISOString() ?? null,
+      receivedDate: ['RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
+        ? (receivedDate?.toISOString() ?? null)
+        : null,
       itemLineCount: s._count?.itemLines ?? 0,
     };
   }
@@ -14113,7 +14130,7 @@ export class AmazonService {
           const transport = transportPayload?.TransportContent ?? transportPayload?.transportContent ?? transportPayload ?? {};
           pickupDate = parseDate(transport.PickupDate ?? transport.pickupDate ?? transport.ShipmentPickupDate ?? transport.shipmentPickupDate) ?? null;
           transportStatus = (transport.TransportStatus ?? transport.transportStatus ?? null) ?? null;
-          deliveryDate = parseDate(transport.DeliveryDate ?? transport.deliveryDate ?? transport.EstimatedDeliveryDate ?? transport.estimatedDeliveryDate) ?? null;
+          deliveryDate = parseDate(transport.DeliveryDate ?? transport.deliveryDate) ?? null;
           const transportDates = extractTransportDatesFromPayload(
             transport as Record<string, unknown>,
           );

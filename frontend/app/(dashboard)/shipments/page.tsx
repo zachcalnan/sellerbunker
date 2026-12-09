@@ -389,9 +389,9 @@ function ShipmentJourney({ row }: { row: ShipmentRow }) {
       </p>
       <ol className="flex gap-2 overflow-x-auto pb-1">
         {steps.map((step) => {
-          const reached = rank >= step.min || Boolean(step.date);
+          const reached = rank >= step.min;
           const current = step.id === currentId;
-          const when = step.date ? formatDate(step.date) : step.note?.replaceAll("_", " ") || "—";
+          const when = reached && step.date ? formatDate(step.date) : step.note?.replaceAll("_", " ") || "—";
           return (
             <li
               key={step.id}
@@ -1058,11 +1058,7 @@ export default function ShipmentsPage() {
                               <div>
                                 <span className="text-[var(--muted-foreground)]">Checked in </span>
                                 <span className="tabular-nums text-[var(--foreground)]">
-                                  {r.checkedInDate != null
-                                    ? formatDate(r.checkedInDate)
-                                    : r.receivedDate
-                                      ? formatDate(r.receivedDate)
-                                      : "—"}
+                                  {r.checkedInDate != null ? formatDate(r.checkedInDate) : "—"}
                                 </span>
                               </div>
                               <div>
@@ -1222,11 +1218,7 @@ export default function ShipmentsPage() {
                                       : undefined
                                 }
                               >
-                                {r.checkedInDate != null
-                                  ? formatDate(r.checkedInDate)
-                                  : r.receivedDate
-                                    ? formatDate(r.receivedDate)
-                                    : "—"}
+                                {r.checkedInDate != null ? formatDate(r.checkedInDate) : "—"}
                               </td>
                               <td className="px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
                                 {r.checkInDurationDays != null ? r.checkInDurationDays : "—"}

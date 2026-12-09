@@ -211,7 +211,13 @@ export function extractTransportDatesFromPayload(
 
   return {
     pickup: pick(/pickup/, /readytoship/, /shipdate/, /shipped/),
-    delivery: pick(/delivery/, /estimateddelivery/, /arrival/, /delivered/),
+    delivery: (() => {
+      for (const [k, d] of byKey) {
+        if (/estimat/.test(k)) continue;
+        if (/delivery|arrival|delivered/.test(k)) return d;
+      }
+      return null;
+    })(),
     received: pick(/received/, /checkin/, /checkedin/),
   };
 }
