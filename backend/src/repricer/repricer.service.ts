@@ -20,6 +20,15 @@ import {
   parseFeesEstimateListingPrice,
 } from '../amazon/product-fees-estimate-parse.util';
 import { amountInclVatFromEx } from '../common/vat.util';
+import {
+  REPRICER_EXPORT_MAX_TAKE,
+  repricerEngineSettingsForExport,
+  round2,
+  serializeVatSettingsForExport,
+  smallestPriceMeeting,
+  summarizeRepricerLogForExport,
+  toNumOrNull,
+} from './repricer-export.util';
 
 @Injectable()
 export class RepricerService {
@@ -3840,5 +3849,388 @@ export class RepricerService {
       );
     }
   }
-}
 
+  /**
+   * READ-ONLY export of the org's repricer cohort for server-to-server review
+   * (GET /api/repricer/export-api-key). SELECT-only Prisma calls (findMany / findUnique /
+   * findFirst / count / groupBy / the existing read-only finances snapshot query). No SP-API
+   * or Keepa calls, no writes, no log pruning, no engine side effects, and no snapshot refresh.
+   *
+   * Floor/ceiling are recomputed with the same fee-model + bounds maths the engine uses
+   * (rule 1 only, as the engine does today), plus the protected floor introduced with
+   * Smart Repricing.
+   */
+  async exportForApiKey(
+    orgId: string,
+    opts: { take: number; cursor?: string | null; enabledOnly?: boolean },
+  ) {
+    const take = Math.max(1, Math.min(REPRICER_EXPORT_MAX_TAKE, Math.floor(opts.take || 1)));
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const prisma = this.prisma as any;
+    const feeVat = await this.amazonService.resolveOrgAmazonFeeVatPolicy(orgId);
+
+    const where: any = {
+      orgId,
+      ...(opts.enabledOnly ? { enabled: true } : {}),
+      // Defence in depth: the product must belong to a member of this org.
+      product: { userId: { in: userIds.length ? userIds : ['__none__'] } },
+    };
+
+    const [totalSelected, rows, ruleRows, ruleCounts, org] = await Promise.all([
+      prisma.repricerSelectedSku.count({ where }),
+      prisma.repricerSelectedSku.findMany({
+        where,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: take + 1,
+        ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
+        select: {
+          id: true,
+          enabled: true,
+          ruleSetId: true,
+          previousRuleSetId: true,
+          minListPrice: true,
+          priceWalkUpAt: true,
+          createdAt: true,
+          updatedAt: true,
+          product: {
+            select: {
+              id: true,
+              sku: true,
+              asin: true,
+              title: true,
+              costOfGoods: true,
+              estimatedAmazonFeePerUnit: true,
+              estimatedReferralFeePerUnit: true,
+              estimatedFbaFeePerUnit: true,
+              estimatedDigitalServiceFeePerUnit: true,
+              estimatedAmazonFeeUpdatedAt: true,
+              currentListedPrice: true,
+              currentListedPriceUpdatedAt: true,
+              hypotheticalListPrice: true,
+              hypotheticalListPriceUpdatedAt: true,
+              feeEstimateRawJson: true,
+              inventory: {
+                select: {
+                  totalQty: true,
+                  availableQty: true,
+                  inboundQty: true,
+                  reservedQty: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.repricerRuleSet.findMany({ where: { orgId }, orderBy: { updatedAt: 'desc' } }),
+      prisma.repricerSelectedSku.groupBy({
+        by: ['ruleSetId'],
+        where: { orgId, enabled: true, ruleSetId: { not: null } },
+        _count: { _all: true },
+      }),
+      prisma.organization
+        .findUnique({
+          where: { id: orgId },
+          select: {
+            repricerLastEngineAt: true,
+            vatRegistrationType: true,
+            vatEffectiveDate: true,
+            vatRatePct: true,
+            vatFlatRatePct: true,
+            vatCostsIncludeVat: true,
+          },
+        })
+        .catch(() => null),
+    ]);
+
+    const hasMore = (rows ?? []).length > take;
+    const pageRows = (rows ?? []).slice(0, take);
+    const nextCursor = hasMore ? String(pageRows[pageRows.length - 1].id) : null;
+
+    const serializeRule = (r: any) => {
+      const s = this.serializeRuleRow(r);
+      return {
+        ...s,
+        minProfitBuffer: toNumOrNull(r.minProfitBuffer),
+        smartStepUpPct: toNumOrNull(r.smartStepUpPct),
+        smartMaxDropPct: toNumOrNull(r.smartMaxDropPct),
+        smartSellBy: r.smartSellBy ? new Date(r.smartSellBy).toISOString() : null,
+        smartQ4Multiplier: toNumOrNull(r.smartQ4Multiplier),
+        rule2: {
+          ...s.rule2,
+          minListPrice: toNumOrNull(r.rule2MinListPrice),
+          maxListPrice: toNumOrNull(r.rule2MaxListPrice),
+        },
+      };
+    };
+    const counts = new Map<string, number>();
+    for (const c of ruleCounts ?? []) {
+      if (c.ruleSetId) counts.set(String(c.ruleSetId), c._count._all);
+    }
+    const ruleById = new Map<string, any>();
+    for (const r of ruleRows ?? []) ruleById.set(String(r.id), r);
+    const activePreset = (ruleRows ?? []).find((r: any) => r.isActive) ?? null;
+
+    const productIds = pageRows
+      .map((r: any) => String(r.product?.id ?? ''))
+      .filter((id: string) => id.length > 0);
+
+    const [financesSnaps, latestLogs, latestChanges, snapshots] = productIds.length
+      ? await Promise.all([
+          this.amazonService.getLatestFinancesFeeSnapshotsForProducts(userIds, productIds),
+          prisma.repricerLog.findMany({
+            where: { orgId, productId: { in: productIds } },
+            orderBy: [{ createdAt: 'desc' }],
+            distinct: ['productId'],
+            select: {
+              productId: true,
+              kind: true,
+              message: true,
+              prevPrice: true,
+              nextPrice: true,
+              context: true,
+              createdAt: true,
+              lastCheckedAt: true,
+            },
+          }),
+          prisma.repricerLog.findMany({
+            where: { orgId, productId: { in: productIds }, nextPrice: { not: null } },
+            orderBy: [{ createdAt: 'desc' }],
+            distinct: ['productId'],
+            select: { productId: true, prevPrice: true, nextPrice: true, createdAt: true, kind: true },
+          }),
+          // SELECT only — do not refresh or call Keepa.
+          prisma.repricerMarketSnapshot.findMany({
+            where: { orgId, productId: { in: productIds } },
+            select: {
+              productId: true,
+              estMonthlySales: true,
+              fbaOfferCount: true,
+              offersWithin5Pct: true,
+              buyBoxPrice: true,
+              keepaAvg90Price: true,
+              ourBuyBoxShare30d: true,
+              ourStock: true,
+              ourUnitsSold30d: true,
+              refreshedAt: true,
+            },
+          }),
+        ])
+      : [new Map(), [], [], []];
+
+    const logByProduct = new Map<string, any>();
+    for (const l of latestLogs ?? []) logByProduct.set(String(l.productId), l);
+    const changeByProduct = new Map<string, any>();
+    for (const l of latestChanges ?? []) changeByProduct.set(String(l.productId), l);
+    const snapByProduct = new Map<string, any>();
+    for (const s of snapshots ?? []) snapByProduct.set(String(s.productId), s);
+
+    const skus = pageRows.map((row: any) => {
+      const p = row.product ?? {};
+      const preset = row.ruleSetId ? ruleById.get(String(row.ruleSetId)) ?? null : null;
+      const current = toNumOrNull(p.currentListedPrice);
+      const costRaw = toNumOrNull(p.costOfGoods);
+      const suspicious = this.isSuspiciousCogs(costRaw, current);
+      const cost = suspicious ? null : costRaw;
+
+      // --- fee model: same selection as runEngineForOrg (sellerFeeQuote + VAT policy) ---
+      const financesSnapRow = (financesSnaps as Map<string, any>).get(String(p.id)) ?? null;
+      const feeQuote = this.sellerFeeQuote(current, p, financesSnapRow, feeVat);
+      const feeAtPrice = (price: number): number | null => feeQuote.at(price);
+      const feeAtCurrent = feeAtPrice(current != null && current > 0 ? current : 0);
+      let boundsFeeModel = feeQuote.model;
+      const settledFinances = financesSnapRow?.feesSource === 'finances';
+
+      // --- bounds (rule 1, as the engine) ---
+      const r1 = (k: string) => (preset ? toNumOrNull(preset[k]) : null);
+      const minProfit = r1('rule1MinProfit');
+      const maxProfit = r1('rule1MaxProfit');
+      const minRoiPct = r1('rule1MinRoiPct');
+      const maxRoiPct = r1('rule1MaxRoiPct');
+      const ruleFloor = r1('rule1MinListPrice');
+      const ruleCeil = r1('rule1MaxListPrice');
+      const skuMin = toNumOrNull(row.minListPrice);
+      const floors = [ruleFloor, skuMin].filter((n): n is number => n != null && n > 0);
+      const minListPriceRule = floors.length ? Math.max(...floors) : null;
+
+      if (boundsFeeModel && feeAtCurrent != null && current != null && current > 0) {
+        const modelled = Math.abs(boundsFeeModel.k * current + boundsFeeModel.b);
+        if (modelled + 0.05 < Math.abs(feeAtCurrent)) boundsFeeModel = null;
+      }
+      const bounds = preset
+        ? this.computeBounds({
+            cost,
+            fee: feeAtCurrent,
+            minProfit,
+            maxProfit,
+            minRoiPct,
+            maxRoiPct,
+            minListPrice: minListPriceRule,
+            maxListPrice: ruleCeil,
+            feeModel: boundsFeeModel,
+          })
+        : null;
+
+      let boundsStatus: string;
+      if (!preset) boundsStatus = 'no_rule_assigned';
+      else if (suspicious) boundsStatus = 'suspicious_cogs';
+      else if (cost == null || cost <= 0) boundsStatus = 'missing_cogs';
+      else if (!bounds) boundsStatus = 'invalid_bounds';
+      else boundsStatus = 'ok';
+
+      let floor: number | null = bounds?.minPrice != null ? Math.ceil(bounds.minPrice * 100) / 100 : null;
+      const ceiling: number | null =
+        bounds?.maxPrice != null ? Math.floor(bounds.maxPrice * 100) / 100 : null;
+      if (floor != null && cost != null && cost > 0 && (minRoiPct != null || minProfit != null)) {
+        const meets = (price: number) => {
+          const f = feeAtPrice(price);
+          const profit = price - (f != null && Number.isFinite(f) ? Math.abs(f) : 0) - cost;
+          const okProfit = minProfit == null || profit >= minProfit - 1e-9;
+          const okRoi = minRoiPct == null || (profit / cost) * 100 >= minRoiPct - 1e-9;
+          return okProfit && okRoi;
+        };
+        floor = smallestPriceMeeting(floor, ceiling, cost, meets);
+      }
+
+      const buffer =
+        preset && r1('minProfitBuffer') != null && (r1('minProfitBuffer') as number) > 0
+          ? (r1('minProfitBuffer') as number)
+          : 2;
+      const protFloor =
+        preset && !suspicious
+          ? protectedFloor({
+              cost,
+              feeModel: boundsFeeModel,
+              flatFee: feeAtCurrent,
+              skuMin: minListPriceRule,
+              minRoiPct,
+              minProfit,
+              buffer,
+            })
+          : null;
+
+      const profitAtCurrent =
+        current != null && cost != null && feeAtCurrent != null ? current - feeAtCurrent - cost : null;
+      const inv = p.inventory ?? null;
+      const ruleEndsAt = preset?.rule1EndsAt ? new Date(preset.rule1EndsAt) : null;
+      const lastChange = changeByProduct.get(String(p.id)) ?? null;
+      const latestLog = summarizeRepricerLogForExport(logByProduct.get(String(p.id)) ?? null);
+      const strategy = String(preset?.rule1Strategy ?? '').trim();
+      const smartEnabled = strategy === 'smart_repricing';
+      const snap = snapByProduct.get(String(p.id)) ?? null;
+
+      return {
+        selectedSkuId: String(row.id),
+        productId: String(p.id ?? ''),
+        sku: String(p.sku ?? ''),
+        asin: p.asin ?? null,
+        title: p.title ?? null,
+        enabled: Boolean(row.enabled),
+        engineWillProcess: Boolean(row.enabled) && row.ruleSetId != null,
+        stock: inv
+          ? {
+              totalQty: toNumOrNull(inv.totalQty),
+              availableQty: toNumOrNull(inv.availableQty),
+              inboundQty: toNumOrNull(inv.inboundQty),
+              reservedQty: toNumOrNull(inv.reservedQty),
+            }
+          : null,
+        cogs: costRaw,
+        cogsSuspicious: suspicious,
+        currentListedPrice: current,
+        currentListedPriceUpdatedAt: p.currentListedPriceUpdatedAt ?? null,
+        hypotheticalListPrice: toNumOrNull(p.hypotheticalListPrice),
+        hypotheticalListPriceUpdatedAt: p.hypotheticalListPriceUpdatedAt ?? null,
+        feeModel: {
+          source: settledFinances ? 'finances_settled' : 'product_estimate',
+          linear: boundsFeeModel != null,
+          referralRate: null,
+          k: boundsFeeModel != null ? Math.round(boundsFeeModel.k * 1e6) / 1e6 : null,
+          b: boundsFeeModel != null ? round2(boundsFeeModel.b) : null,
+          includeFeeVat: Boolean(feeVat?.includeFeeVat),
+          vatRatePct: feeVat?.vatRatePct ?? null,
+          flatFeePerUnit: null,
+          productEstimate: {
+            referralFeePerUnit: toNumOrNull(p.estimatedReferralFeePerUnit),
+            fbaFeePerUnit: toNumOrNull(p.estimatedFbaFeePerUnit),
+            digitalServiceFeePerUnit: toNumOrNull(p.estimatedDigitalServiceFeePerUnit),
+            totalFeePerUnit: toNumOrNull(p.estimatedAmazonFeePerUnit),
+            updatedAt: p.estimatedAmazonFeeUpdatedAt ?? null,
+          },
+          feeAtCurrentPrice: round2(feeAtCurrent),
+        },
+        profitAtCurrentPrice: round2(profitAtCurrent),
+        roiPctAtCurrentPrice:
+          profitAtCurrent != null && cost != null && cost > 0 ? round2((profitAtCurrent / cost) * 100) : null,
+        bounds: {
+          status: boundsStatus,
+          floor,
+          ceiling,
+          protectedFloor: protFloor,
+          skuMinListPrice: skuMin,
+          skuMaxListPrice: null, // no per-SKU ceiling exists in the schema
+          ruleMinListPrice: ruleFloor,
+          ruleMaxListPrice: ruleCeil,
+          vatDeducted: false,
+        },
+        smart: {
+          enabled: smartEnabled,
+          previousRuleSetId: row.previousRuleSetId ?? null,
+          lastDecisionReason: latestLog?.gateReason ?? latestLog?.holdReason ?? null,
+          protectedFloor: protFloor,
+          minProfitBuffer: preset ? buffer : null,
+          stepUpPct: r1('smartStepUpPct'),
+          maxDropPct: r1('smartMaxDropPct'),
+          sellBy: preset?.smartSellBy ? new Date(preset.smartSellBy).toISOString() : null,
+          q4Multiplier: r1('smartQ4Multiplier'),
+          priceWalkUpAt: row.priceWalkUpAt ?? null,
+          snapshot: snap
+            ? {
+                estMonthlySales: toNumOrNull(snap.estMonthlySales),
+                fbaOfferCount: toNumOrNull(snap.fbaOfferCount),
+                offersWithin5Pct: toNumOrNull(snap.offersWithin5Pct),
+                buyBoxPrice: toNumOrNull(snap.buyBoxPrice),
+                keepaAvg90Price: toNumOrNull(snap.keepaAvg90Price),
+                ourBuyBoxShare30d: toNumOrNull(snap.ourBuyBoxShare30d),
+                ourStock: toNumOrNull(snap.ourStock),
+                ourUnitsSold30d: toNumOrNull(snap.ourUnitsSold30d),
+                refreshedAt: snap.refreshedAt ?? null,
+              }
+            : null,
+        },
+        rule: preset
+          ? {
+              ...serializeRule(preset),
+              assignedSkuCount: counts.get(String(preset.id)) ?? 0,
+              rule1Expired: ruleEndsAt != null && ruleEndsAt.getTime() < Date.now(),
+            }
+          : null,
+        latestLog,
+        lastPriceChange: lastChange
+          ? {
+              at: lastChange.createdAt ?? null,
+              kind: String(lastChange.kind ?? ''),
+              prevPrice: toNumOrNull(lastChange.prevPrice),
+              nextPrice: toNumOrNull(lastChange.nextPrice),
+            }
+          : null,
+      };
+    });
+
+    return {
+      generatedAt: new Date().toISOString(),
+      readOnly: true,
+      repricerLastEngineAt: org?.repricerLastEngineAt ?? null,
+      engine: repricerEngineSettingsForExport(process.env),
+      vat: serializeVatSettingsForExport(org),
+      ruleLibrary: {
+        activePresetId: activePreset?.id ?? null,
+        presets: (ruleRows ?? []).map((r: any) => ({
+          ...serializeRule(r),
+          assignedSkuCount: counts.get(String(r.id)) ?? 0,
+        })),
+      },
+      page: { take, returned: skus.length, totalSelected, nextCursor },
+      skus,
+    };
+  }
+}
