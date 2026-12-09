@@ -96,7 +96,6 @@ import {
   parseDateFromShipmentName,
   resolveShipmentCheckedIn,
   sameCalendarDay,
-  deliveryDateForDisplay,
 } from './shipment-date.util';
 import {
   isFbaShipmentAwaitingCheckIn,
@@ -13200,11 +13199,6 @@ export class AmazonService {
         : null;
     const createdDate = createdDateStored ?? createdFromName;
 
-    const displayDelivery = deliveryDateForDisplay(
-      s.deliveryDate,
-      s.checkedInDate ?? (s.unitsReceived > 0 ? s.lastUpdatedDate : null),
-    );
-
     const {
       checkedInDate: checkedInDateReal,
       checkedInDateIsClosedDate,
@@ -13214,7 +13208,7 @@ export class AmazonService {
       shipmentStatus: s.shipmentStatus,
       checkedInDate: s.checkedInDate,
       checkedInDateIsClosedDate: s.checkedInDateIsClosedDate,
-      deliveryDate: displayDelivery,
+      deliveryDate: s.deliveryDate,
       lastUpdatedDate: s.lastUpdatedDate,
       updatedAt: s.updatedAt,
       createdAt: s.createdAt,
@@ -13286,7 +13280,7 @@ export class AmazonService {
       deliveryDate: ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
         lifecycle.code,
       )
-        ? (displayDelivery?.toISOString() ?? null)
+        ? (s.deliveryDate?.toISOString() ?? null)
         : null,
       damageClosedDate: s.damageClosedDate?.toISOString() ?? null,
       checkInDurationDays,

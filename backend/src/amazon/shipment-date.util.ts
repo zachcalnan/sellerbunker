@@ -222,25 +222,6 @@ export function extractTransportDatesFromPayload(
   };
 }
 
-/** 23:59 timestamps from Amazon are delivery-window ends, not a scan. */
-export function deliveryDateForDisplay(
-  delivery: Date | null,
-  earlierFcActivity: Date | null,
-): Date | null {
-  if (!delivery) return null;
-  const windowEnd =
-    (delivery.getUTCHours() === 23 && delivery.getUTCMinutes() === 59) ||
-    (delivery.getHours() === 23 && delivery.getMinutes() === 59);
-  if (
-    windowEnd &&
-    earlierFcActivity != null &&
-    earlierFcActivity.getTime() < delivery.getTime()
-  ) {
-    return null;
-  }
-  return delivery;
-}
-
 function isSyncPlaceholder(
   d: Date,
   updatedAt: Date,
