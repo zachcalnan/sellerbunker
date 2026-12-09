@@ -22,7 +22,7 @@ describe('shipment-status.util', () => {
         unitsSent: 10,
         unitsReceived: 0,
       }).label,
-    ).toBe('Delivered');
+    ).toBe('In transit');
 
     expect(
       resolveFbaShipmentLifecycle({
@@ -74,6 +74,28 @@ describe('shipment-status.util', () => {
         now: new Date('2026-09-20T00:00:00.000Z'),
       }),
     ).toBe(false);
+  });
+
+  it('keeps a real delivery', () => {
+    expect(
+      resolveFbaShipmentLifecycle({
+        shipmentStatus: 'DELIVERED',
+        unitsReceived: 0,
+        deliveryDate: '2026-12-08T10:00:00.000Z',
+        now: new Date('2026-12-09T10:00:00.000Z'),
+      }).code,
+    ).toBe('DELIVERED');
+  });
+
+  it('does not call a future delivery window delivered', () => {
+    expect(
+      resolveFbaShipmentLifecycle({
+        shipmentStatus: 'DELIVERED',
+        unitsReceived: 0,
+        deliveryDate: '2026-12-12T23:59:00.000Z',
+        now: new Date('2026-12-09T10:00:00.000Z'),
+      }).code,
+    ).toBe('IN_TRANSIT');
   });
 
   it('flags delivered with zero received as awaiting check-in', () => {

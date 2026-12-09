@@ -83,16 +83,30 @@ export function resolveFbaShipmentLifecycle(args: {
   unitsSent?: number | null;
   unitsReceived?: number | null;
   unitsMissing?: number | null;
+  /** Carrier/FC delivery timestamp. A future value is an estimate, not an arrival. */
+  deliveryDate?: Date | string | null;
+  now?: Date;
 }): {
   code: string;
   label: string;
   /** True when CLOSED and units have landed (seller-facing "available"). */
   derivedAvailable: boolean;
 } {
-  const code = normalizeFbaShipmentStatus(args.shipmentStatus);
+  let code = normalizeFbaShipmentStatus(args.shipmentStatus);
   const sent = Math.max(0, Number(args.unitsSent) || 0);
   const received = Math.max(0, Number(args.unitsReceived) || 0);
   const missing = Math.max(0, Number(args.unitsMissing) || 0);
+  const now = args.now ?? new Date();
+  const delivery = toDate(args.deliveryDate);
+
+  // Amazon sometimes marks DELIVERED from a delivery window that has not happened.
+  if (
+    code === 'DELIVERED' &&
+    received === 0 &&
+    (delivery == null || delivery.getTime() > now.getTime())
+  ) {
+    code = 'IN_TRANSIT';
+  }
 
   const derivedAvailable =
     code === 'CLOSED' && received > 0 && (missing === 0 || received >= sent);

@@ -13233,6 +13233,7 @@ export class AmazonService {
       unitsSent: s.unitsSent,
       unitsReceived: s.unitsReceived,
       unitsMissing: s.unitsMissing,
+      deliveryDate: s.deliveryDate,
     });
     const delayed = isFbaShipmentDelayed({
       shipmentStatus: s.shipmentStatus,
@@ -14495,10 +14496,12 @@ export class AmazonService {
                         patch.lastUpdatedDate = dates.planLastUpdatedAt;
                       }
                     }
-                    if (deliveryCandidate) {
-                      if (!record.deliveryDate || deliveryCandidate > record.deliveryDate) {
-                        patch.deliveryDate = deliveryCandidate;
-                      }
+                    if (
+                      deliveryCandidate &&
+                      deliveryCandidate.getTime() <= Date.now() &&
+                      (!record.deliveryDate || deliveryCandidate > record.deliveryDate)
+                    ) {
+                      patch.deliveryDate = deliveryCandidate;
                     }
                     if (dates.readyToShipEnd && !record.pickupDate) {
                       patch.pickupDate = dates.readyToShipEnd;
