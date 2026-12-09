@@ -46,15 +46,7 @@ type Payload = {
 };
 
 type SortKey = "daysAtPrep" | "qtyUnshipped" | "productName" | "dateReceived" | "asin";
-type FilterKey = "not_arrived" | "not_shipped" | "added_to_shipment" | "closed" | "all";
-
-const FILTERS: { id: FilterKey; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "not_arrived", label: "Not arrived" },
-  { id: "not_shipped", label: "Not shipped" },
-  { id: "added_to_shipment", label: "Added to shipment" },
-  { id: "closed", label: "Closed" },
-];
+type FilterKey = "not_arrived" | "at_prep" | "added_to_shipment" | "closed" | "all";
 
 const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
@@ -116,7 +108,7 @@ export default function PrepCenterPage() {
     const list = source.filter((r) => {
       if (filter === "all") return true;
       if (filter === "not_arrived") return r.stage === "not_arrived";
-      if (filter === "not_shipped") return r.stage === "at_prep";
+      if (filter === "at_prep") return r.stage === "at_prep";
       if (filter === "added_to_shipment") return r.stage === "added_to_shipment";
       if (filter === "closed") return r.stage === "closed";
       return true;
@@ -134,18 +126,21 @@ export default function PrepCenterPage() {
     return list;
   }, [data, sortKey, sortDir, filter]);
 
-  const oldest = useMemo(() => {
-    const days = (data?.unshipped ?? [])
-      .map((r) => r.daysAtPrep)
-      .filter((d): d is number => d != null);
-    return days.length ? Math.max(...days) : null;
-  }, [data]);
-
-  const notArrivedUnits = useMemo(() => {
+  const stageUnits = useMemo(() => {
     const lots = data?.lots ?? [];
-    return lots
-      .filter((r) => r.stage === "not_arrived")
-      .reduce((sum, r) => sum + Math.max(0, r.qtyExpected || 0), 0);
+    const sum = (stage: LotRow["stage"], pick: (row: LotRow) => number) =>
+      lots.filter((row) => row.stage === stage).reduce((total, row) => total + pick(row), 0);
+    const notArrived = sum("not_arrived", (row) => Math.max(0, row.qtyExpected || 0));
+    const atPrep = sum("at_prep", (row) => Math.max(0, row.qtyUnshipped || 0));
+    const added = sum("added_to_shipment", (row) => Math.max(0, row.qtyUnshipped || 0));
+    const sent = sum("closed", (row) => Math.max(0, row.qtyReceived || row.qtyOnShipments || 0));
+    return {
+      not_arrived: notArrived,
+      at_prep: atPrep,
+      added_to_shipment: added,
+      closed: sent,
+      all: notArrived + atPrep + added + sent,
+    };
   }, [data]);
 
   const toggleSort = (key: SortKey) => {
@@ -175,35 +170,20 @@ export default function PrepCenterPage() {
           <div>
             <h1 className="text-xl font-semibold">Prep Center</h1>
             <p className="text-sm text-[var(--muted-foreground)]">
-              Checked in is received over expected. Added to shipment is what Blue30 has put on a shipment. It closes once that shipment shows on the FBA shipments tab.
+              Click a tile to filter that stage. Sent means the units are on an FBA shipment.
             </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                className={`rounded-full px-3 py-1 text-sm ${
-                  filter === f.id
-                    ? "bg-sb-accent text-black"
-                    : "text-[var(--muted-foreground)] ring-1 ring-[var(--surface-border)]"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
           </div>
         </div>
 
         {error ? <p className="text-sm text-red-500">{error}</p> : null}
         {loading && !data ? <p className="text-sm text-[var(--muted-foreground)]">Loading…</p> : null}
 
-        <div className="grid gap-3 sm:grid-cols-4">
-          <Summary label="Units not arrived" value={data ? notArrivedUnits : "—"} />
-          <Summary label="Units waiting at prep" value={data?.counts.unshippedUnits ?? "—"} />
-          <Summary label="Lots waiting" value={data?.counts.unshippedLots ?? "—"} />
-          <Summary label="Oldest item (days)" value={oldest ?? "—"} />
+        <div className="grid gap-3 sm:grid-cols-5">
+          <Summary label="Units not arrived" value={data ? stageUnits.not_arrived : "—"} active={filter === "not_arrived"} onClick={() => setFilter("not_arrived")} />
+          <Summary label="Units waiting at prep" value={data ? stageUnits.at_prep : "—"} active={filter === "at_prep"} onClick={() => setFilter("at_prep")} />
+          <Summary label="Units added to shipment" value={data ? stageUnits.added_to_shipment : "—"} active={filter === "added_to_shipment"} onClick={() => setFilter("added_to_shipment")} />
+          <Summary label="Units sent" value={data ? stageUnits.closed : "—"} active={filter === "closed"} onClick={() => setFilter("closed")} />
+          <Summary label="All" value={data ? stageUnits.all : "—"} active={filter === "all"} onClick={() => setFilter("all")} />
         </div>
 
         <div className="overflow-x-auto rounded-lg border border-[var(--surface-border)]">
@@ -253,7 +233,7 @@ export default function PrepCenterPage() {
                   </td>
                   <td className="px-3 py-2">
                     {r.stage === "closed"
-                      ? "Closed"
+                      ? "Sent"
                       : r.stage === "not_arrived"
                         ? "Not arrived"
                         : r.stage === "added_to_shipment"
@@ -287,11 +267,29 @@ export default function PrepCenterPage() {
   );
 }
 
-function Summary({ label, value }: { label: string; value: number | string }) {
+function Summary({
+  label,
+  value,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number | string;
+  active: boolean;
+  onClick: () => void;
+}) {
   return (
-    <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface)] px-4 py-3">
-      <div className="text-xs text-[var(--muted-foreground)]">{label}</div>
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-lg border px-4 py-3 text-left ${
+        active
+          ? "border-sb-accent bg-sb-accent text-black"
+          : "border-[var(--surface-border)] bg-[var(--surface)]"
+      }`}
+    >
+      <div className={`text-xs ${active ? "text-black/70" : "text-[var(--muted-foreground)]"}`}>{label}</div>
       <div className="text-2xl font-semibold tabular-nums">{value}</div>
-    </div>
+    </button>
   );
 }
