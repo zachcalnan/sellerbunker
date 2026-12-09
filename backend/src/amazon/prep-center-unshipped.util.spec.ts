@@ -2,6 +2,7 @@ import {
   allocatePrepUnshipped,
   daysBetweenIso,
   londonToday,
+  parsePrepAddedToShipmentRows,
   parsePrepInboundSheetRows,
   parsePrepSheetDate,
   pickRichestShipmentCopies,
@@ -249,6 +250,58 @@ describe('prep-center-unshipped', () => {
     });
     expect(result.unresolved).toHaveLength(1);
     expect(result.unresolved[0].reason).toBe('No ASIN or SKU');
+  });
+
+  it('treats billing-sheet shipment rows as added to shipment until Amazon shows the FBA shipment', () => {
+    const inbound = [
+      HEADER,
+      [
+        '1/11/2026',
+        'HRJ3NDAEW',
+        '',
+        'Healf',
+        'OneSkin OS-01 EYE',
+        'B0BX4PX242',
+        'JR-W8OR-9WCZ',
+        '4',
+        '',
+        '',
+        '',
+        '',
+        '4',
+        '13/11/2026',
+        'B17',
+        'ST',
+        '4',
+        '',
+        '',
+      ],
+    ];
+    const billing = [
+      [],
+      [],
+      [],
+      [],
+      [],
+      ['', 'Date', 'Shipment ID', 'Product', 'ASIN', 'SKU', 'Q'],
+      [],
+      [],
+      ['', '02/12/2026', 'FBA15N0NZR2C', 'OneSkin OS-01 EYE', 'B0BX4PX242', 'JR-W8OR-9WCZ', '4'],
+      ['', '', '', 'Continued item', 'B0OTHER', '', '1'],
+    ];
+    const added = parsePrepAddedToShipmentRows(billing);
+    expect(added.map((l) => l.shipmentId)).toEqual(['FBA15N0NZR2C', 'FBA15N0NZR2C']);
+    const result = allocatePrepUnshipped({
+      rows: parsePrepInboundSheetRows(inbound),
+      shipments: [],
+      addedToShipment: added,
+      today,
+    });
+    expect(result.lots.find((r) => r.asin === 'B0BX4PX242')).toMatchObject({
+      stage: 'added_to_shipment',
+      qtyAddedToShipment: 4,
+      qtyOnShipments: 0,
+    });
   });
 
   it('collapses the same shipment id stored on two org users', () => {

@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { SignInButtonWithReturn } from "@/components/sign-in-button-with-return";
 import { getDevImpersonationHeaders } from "@/lib/impersonation";
 
-type LotStage = "not_arrived" | "at_prep" | "closed";
+type LotStage = "not_arrived" | "at_prep" | "added_to_shipment" | "closed";
 
 type LotRow = {
   asin: string | null;
@@ -22,6 +22,7 @@ type LotRow = {
   qtyExpected: number;
   qtyReceived: number;
   qtyOnShipments: number;
+  qtyAddedToShipment?: number;
   qtyUnshipped: number;
   checkInStatus: string | null;
   location: string | null;
@@ -45,12 +46,13 @@ type Payload = {
 };
 
 type SortKey = "daysAtPrep" | "qtyUnshipped" | "productName" | "dateReceived" | "asin";
-type FilterKey = "not_arrived" | "not_shipped" | "closed" | "all";
+type FilterKey = "not_arrived" | "not_shipped" | "added_to_shipment" | "closed" | "all";
 
 const FILTERS: { id: FilterKey; label: string }[] = [
   { id: "all", label: "All" },
   { id: "not_arrived", label: "Not arrived" },
   { id: "not_shipped", label: "Not shipped" },
+  { id: "added_to_shipment", label: "Added to shipment" },
   { id: "closed", label: "Closed" },
 ];
 
@@ -62,7 +64,9 @@ function rowTone(row: LotRow): string {
   if (row.stage === "not_arrived") {
     return row.daysAtPrep > 14 ? "bg-red-500/10" : "";
   }
-  if (row.stage === "at_prep" && row.daysAtPrep > 5) return "bg-red-500/10";
+  if ((row.stage === "at_prep" || row.stage === "added_to_shipment") && row.daysAtPrep > 5) {
+    return "bg-red-500/10";
+  }
   return "";
 }
 
@@ -113,6 +117,7 @@ export default function PrepCenterPage() {
       if (filter === "all") return true;
       if (filter === "not_arrived") return r.stage === "not_arrived";
       if (filter === "not_shipped") return r.stage === "at_prep";
+      if (filter === "added_to_shipment") return r.stage === "added_to_shipment";
       if (filter === "closed") return r.stage === "closed";
       return true;
     });
@@ -170,7 +175,7 @@ export default function PrepCenterPage() {
           <div>
             <h1 className="text-xl font-semibold">Prep Center</h1>
             <p className="text-sm text-[var(--muted-foreground)]">
-              Checked in is received over expected. Shipped is units already on an FBA shipment. A line closes when those match.
+              Checked in is received over expected. Added to shipment is what Blue30 has put on a shipment. It closes once that shipment shows on the FBA shipments tab.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -210,7 +215,8 @@ export default function PrepCenterPage() {
                 <th className="px-3 py-2 text-left font-medium">Order</th>
                 <th className="px-3 py-2 text-left font-medium">Checked in</th>
                 {th("dateReceived", "Checked in on")}
-                <th className="px-3 py-2 text-left font-medium">Shipped</th>
+                <th className="px-3 py-2 text-left font-medium">Added to shipment</th>
+                <th className="px-3 py-2 text-left font-medium">On FBA shipment</th>
                 <th className="px-3 py-2 text-left font-medium">Status</th>
                 {th("daysAtPrep", "Days")}
                 <th className="px-3 py-2 text-left font-medium">Location</th>
@@ -240,10 +246,19 @@ export default function PrepCenterPage() {
                   <td className="px-3 py-2 tabular-nums">{r.qtyReceived}/{r.qtyExpected || r.qtyReceived}</td>
                   <td className="px-3 py-2">{r.dateReceived || "—"}</td>
                   <td className="px-3 py-2 tabular-nums">
+                    {r.stage === "not_arrived" ? "—" : `${r.qtyAddedToShipment ?? 0}/${r.qtyReceived}`}
+                  </td>
+                  <td className="px-3 py-2 tabular-nums">
                     {r.stage === "not_arrived" ? "—" : `${r.qtyOnShipments}/${r.qtyReceived}`}
                   </td>
                   <td className="px-3 py-2">
-                    {r.stage === "closed" ? "Closed" : r.stage === "not_arrived" ? "Not arrived" : "At prep"}
+                    {r.stage === "closed"
+                      ? "Closed"
+                      : r.stage === "not_arrived"
+                        ? "Not arrived"
+                        : r.stage === "added_to_shipment"
+                          ? "Added to shipment"
+                          : "At prep"}
                   </td>
                   <td className="px-3 py-2 tabular-nums">
                     {r.stage === "closed" ? "—" : (r.daysAtPrep ?? "—")}
@@ -253,7 +268,7 @@ export default function PrepCenterPage() {
               ))}
               {!loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-3 py-6 text-[var(--muted-foreground)]">
+                  <td colSpan={11} className="px-3 py-6 text-[var(--muted-foreground)]">
                     Nothing in this filter.
                   </td>
                 </tr>

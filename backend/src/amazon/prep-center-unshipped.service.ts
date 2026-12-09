@@ -1,10 +1,13 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
+import { GoogleSheetsClient } from './google-sheets.client';
+import { lastThreePrepBillingMonths } from './prep-billing-sheet.service';
 import { PrepCenterInboundSheetService } from './prep-center-inbound-sheet.service';
 import {
   allocatePrepUnshipped,
   londonToday,
+  parsePrepAddedToShipmentRows,
   parsePrepInboundSheetRows,
   pickRichestShipmentCopies,
   type PrepLot,
@@ -30,12 +33,17 @@ export type PrepUnshippedResponse = {
   unresolved: ReturnType<typeof allocatePrepUnshipped>['unresolved'];
 };
 
+const PREP_BILLING_SPREADSHEET_ID = '1LOELZ22INpHa0_4eLLEbNxtseBovRJ-YVP_osTFsVfU';
+
 @Injectable()
 export class PrepCenterUnshippedService {
+  private readonly logger = new Logger(PrepCenterUnshippedService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly users: UsersService,
     private readonly inbound: PrepCenterInboundSheetService,
+    private readonly sheets: GoogleSheetsClient,
   ) {}
 
   async getUnshipped(
@@ -50,9 +58,11 @@ export class PrepCenterUnshippedService {
     const values = await this.inbound.readInboundGrid();
     const rows = parsePrepInboundSheetRows(values);
     const shipments = await this.loadShipmentLines(orgId);
+    const addedToShipment = await this.loadAddedToShipmentLines();
     const allocated = allocatePrepUnshipped({
       rows,
       shipments,
+      addedToShipment,
       today: londonToday(),
       minDaysAtPrep: opts.minDaysAtPrep ?? 0,
       includeNotCheckedIn: opts.includeNotCheckedIn === true,
@@ -76,6 +86,25 @@ export class PrepCenterUnshippedService {
     };
     if (opts.includeNotCheckedIn) body.notCheckedIn = allocated.notCheckedIn;
     return body;
+  }
+
+  private async loadAddedToShipmentLines(): Promise<PrepShipmentAllocLine[]> {
+    if (!this.sheets.isAuthConfigured()) return [];
+    const months = lastThreePrepBillingMonths();
+    const lines: PrepShipmentAllocLine[] = [];
+    for (const month of months) {
+      try {
+        const values = await this.sheets.getValues(
+          `'${month.name}'!A1:Z`,
+          PREP_BILLING_SPREADSHEET_ID,
+        );
+        lines.push(...parsePrepAddedToShipmentRows(values));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.logger.warn(`prep added-to-shipment read ${month.name} failed: ${msg}`);
+      }
+    }
+    return lines;
   }
 
   private async loadShipmentLines(orgId: string): Promise<PrepShipmentAllocLine[]> {

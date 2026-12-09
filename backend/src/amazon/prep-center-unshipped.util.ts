@@ -51,6 +51,8 @@ export type PrepUnshippedLot = {
   qtyExpected: number;
   qtyReceived: number;
   qtyOnShipments: number;
+  /** Units Blue30 has written onto a prep shipment (billing sheet), before Amazon shows the FBA shipment. */
+  qtyAddedToShipment: number;
   qtyUnshipped: number;
   checkInStatus: string | null;
   location: string | null;
@@ -59,7 +61,7 @@ export type PrepUnshippedLot = {
   matchedShipmentIds: string[];
 };
 
-export type PrepLotStage = 'not_arrived' | 'at_prep' | 'closed';
+export type PrepLotStage = 'not_arrived' | 'at_prep' | 'added_to_shipment' | 'closed';
 
 export type PrepLot = PrepUnshippedLot & {
   stage: PrepLotStage;
@@ -333,6 +335,8 @@ export function shipmentsEligibleForPrepAllocation(
 export function allocatePrepUnshipped(opts: {
   rows: PrepInboundSheetRow[];
   shipments: PrepShipmentAllocLine[];
+  /** Rows from the prep billing month tabs: stock Blue30 has added to a shipment id. */
+  addedToShipment?: PrepShipmentAllocLine[];
   today?: Date;
   minDaysAtPrep?: number;
   includeNotCheckedIn?: boolean;
@@ -394,6 +398,17 @@ export function allocatePrepUnshipped(opts: {
     const bt = b.createdAt?.getTime() ?? 0;
     return at - bt || a.shipmentId.localeCompare(b.shipmentId);
   });
+  const addedPool = shipmentsEligibleForPrepAllocation(opts.addedToShipment ?? []).map((l) => ({
+    ...l,
+    asin: normAsin(l.asin),
+    sku: normSku(l.sku),
+    remaining: Math.max(0, l.quantityShipped || l.quantityReceived || 0),
+  }));
+  addedPool.sort((a, b) => {
+    const at = a.createdAt?.getTime() ?? 0;
+    const bt = b.createdAt?.getTime() ?? 0;
+    return at - bt || a.shipmentId.localeCompare(b.shipmentId);
+  });
 
   const lots = [...checkedIn].sort((a, b) => {
     const ad = a.dateReceivedIso ?? '9999-99-99';
@@ -403,7 +418,46 @@ export function allocatePrepUnshipped(opts: {
 
   const unshipped: PrepUnshippedLot[] = [];
   const allLots: PrepLot[] = [];
-  const pushLot = (lot: PrepInboundSheetRow, received: number, allocated: number, matched: string[]) => {
+  const consume = (
+    pool: Array<{ remaining: number; asin: string | null; sku: string | null; createdAt: Date | null; shipmentId: string }>,
+    lot: PrepInboundSheetRow,
+    received: number,
+  ) => {
+    let need = received;
+    let allocated = 0;
+    const matched: string[] = [];
+    if (!lot.dateReceivedIso || need <= 0) return { allocated, matched };
+    for (const line of pool) {
+      if (line.remaining <= 0) continue;
+      const lineAsin = line.asin;
+      const lotAsin = lot.asin;
+      if (lotAsin && lineAsin && lotAsin !== lineAsin) continue;
+      if (!lotAsin && !lineAsin) {
+        if (!lot.sku || lot.sku !== line.sku) continue;
+      } else if (lotAsin && !lineAsin) {
+        continue;
+      }
+      if (!skuCompatible(lot.sku, line.sku)) continue;
+      const createdYmd = line.createdAt ? londonYmd(line.createdAt) : null;
+      if (!createdYmd || createdYmd < lot.dateReceivedIso) continue;
+      const take = Math.min(need, line.remaining);
+      if (take <= 0) continue;
+      line.remaining -= take;
+      need -= take;
+      allocated += take;
+      if (!matched.includes(line.shipmentId)) matched.push(line.shipmentId);
+      if (need <= 0) break;
+    }
+    return { allocated, matched };
+  };
+
+  const pushLot = (
+    lot: PrepInboundSheetRow,
+    received: number,
+    allocated: number,
+    added: number,
+    matched: string[],
+  ) => {
     const qtyUnshipped = Math.max(0, received - allocated);
     const waitingFrom =
       lot.dateReceivedIso ?? (!lot.checkedIn || received <= 0 ? lot.inboundDateIso : null);
@@ -412,7 +466,9 @@ export function allocatePrepUnshipped(opts: {
       ? 'not_arrived'
       : qtyUnshipped <= 0
         ? 'closed'
-        : 'at_prep';
+        : added > allocated
+          ? 'added_to_shipment'
+          : 'at_prep';
     const row: PrepLot = {
       asin: lot.asin,
       sku: lot.sku,
@@ -425,6 +481,7 @@ export function allocatePrepUnshipped(opts: {
       qtyExpected: lot.qtyExpected,
       qtyReceived: received,
       qtyOnShipments: allocated,
+      qtyAddedToShipment: added,
       qtyUnshipped,
       checkInStatus: lot.checkInStatus,
       location: lot.location,
@@ -447,38 +504,14 @@ export function allocatePrepUnshipped(opts: {
 
   for (const row of opts.rows) {
     if (!row.asin && !row.sku) continue;
-    if (!row.checkedIn) pushLot(row, 0, 0, []);
+    if (!row.checkedIn) pushLot(row, 0, 0, 0, []);
   }
 
   for (const lot of lots) {
     const received = Math.max(0, lot.qtyReceived ?? 0);
-    let need = received;
-    let allocated = 0;
-    const matched: string[] = [];
-    if (lot.dateReceivedIso && need > 0) {
-      for (const line of eligible) {
-        if (line.remaining <= 0) continue;
-        const lineAsin = line.asin;
-        const lotAsin = lot.asin;
-        if (lotAsin && lineAsin && lotAsin !== lineAsin) continue;
-        if (!lotAsin && !lineAsin) {
-          if (!lot.sku || lot.sku !== line.sku) continue;
-        } else if (lotAsin && !lineAsin) {
-          continue;
-        }
-        if (!skuCompatible(lot.sku, line.sku)) continue;
-        const createdYmd = line.createdAt ? londonYmd(line.createdAt) : null;
-        if (!createdYmd || createdYmd < lot.dateReceivedIso) continue;
-        const take = Math.min(need, line.remaining);
-        if (take <= 0) continue;
-        line.remaining -= take;
-        need -= take;
-        allocated += take;
-        if (!matched.includes(line.shipmentId)) matched.push(line.shipmentId);
-        if (need <= 0) break;
-      }
-    }
-    pushLot(lot, received, allocated, matched);
+    const amazon = consume(eligible, lot, received);
+    const added = consume(addedPool, lot, received);
+    pushLot(lot, received, amazon.allocated, added.allocated, amazon.matched);
   }
 
   const checkedInUnits = checkedIn.reduce((s, r) => s + Math.max(0, r.qtyReceived ?? 0), 0);
@@ -496,6 +529,62 @@ export function allocatePrepUnshipped(opts: {
  * When the same Amazon shipment id is stored under more than one user in the org,
  * keep the copy with the most item lines, then the most units sent.
  */
+/**
+ * Blue30 billing month tabs list stock already added to a shipment.
+ * Header sits around row 6. Blank date / shipment id cells continue the shipment above.
+ */
+export function parsePrepAddedToShipmentRows(values: string[][]): PrepShipmentAllocLine[] {
+  let headerRow = -1;
+  for (let r = 0; r < Math.min(values.length, 20); r++) {
+    const header = (values[r] ?? []).map((h) => String(h ?? ''));
+    const shipmentIdx = findHeaderColumnIndex(header, ['Shipment ID', 'ShipmentID', 'Shipment']);
+    const asinIdx = findAsinColumnIndex(header);
+    if (shipmentIdx >= 0 && asinIdx >= 0) {
+      headerRow = r;
+      break;
+    }
+  }
+  if (headerRow < 0) return [];
+  const header = (values[headerRow] ?? []).map((h) => String(h ?? ''));
+  const dateIdx = findHeaderColumnIndex(header, ['Date']);
+  const shipmentIdx = findHeaderColumnIndex(header, ['Shipment ID', 'ShipmentID', 'Shipment']);
+  const nameIdx = findHeaderColumnIndex(header, ['Product', 'Amazon Product Name', 'Product Name']);
+  const asinIdx = findAsinColumnIndex(header);
+  const skuIdx = findHeaderColumnIndex(header, ['SKU', 'Seller SKU']);
+  const qtyIdx = findHeaderColumnIndex(header, ['Q', 'Quantity', 'Qty', 'Units']);
+  const out: PrepShipmentAllocLine[] = [];
+  let carryDate: Date | null = null;
+  let carryShipment = '';
+  for (let r = headerRow + 1; r < values.length; r++) {
+    const row = values[r] ?? [];
+    const dateRaw = dateIdx >= 0 ? String(row[dateIdx] ?? '').trim() : '';
+    const shipmentRaw = shipmentIdx >= 0 ? String(row[shipmentIdx] ?? '').trim() : '';
+    const parsed = dateRaw ? parsePrepSheetDate(dateRaw) : null;
+    if (parsed) {
+      const [y, m, d] = parsed.iso.split('-').map((n) => Number(n));
+      carryDate = new Date(Date.UTC(y, m - 1, d, 12));
+    }
+    if (shipmentRaw && /fba/i.test(shipmentRaw)) carryShipment = shipmentRaw;
+    const asin = normAsin(asinIdx >= 0 ? String(row[asinIdx] ?? '') : '');
+    const sku = normSku(skuIdx >= 0 ? String(row[skuIdx] ?? '') : '');
+    const name = nameIdx >= 0 ? String(row[nameIdx] ?? '').trim() : '';
+    const qty = qtyIdx >= 0 ? Number(String(row[qtyIdx] ?? '').replace(/,/g, '')) : 0;
+    if ((!asin && !sku && !name) || !Number.isFinite(qty) || qty <= 0) continue;
+    if (!carryShipment) continue;
+    out.push({
+      shipmentId: carryShipment,
+      status: 'WORKING',
+      createdAt: carryDate,
+      unitsReceived: 0,
+      asin,
+      sku,
+      quantityShipped: Math.round(qty),
+      quantityReceived: 0,
+    });
+  }
+  return out;
+}
+
 export function pickRichestShipmentCopies<
   T extends { shipmentId: string; lineCount: number; unitsSent: number; updatedAtMs: number },
 >(rows: T[]): T[] {
