@@ -7,7 +7,7 @@ import { KeepaClient } from '../amazon/keepa.client';
 import { marketplaceIdToKeepaDomain } from '../amazon/keepa-deal-check.util';
 import { summarizeKeepaProduct } from '../amazon/keepa-product-summary.util';
 import { applyPriceWalkUp, walkUpCeiling, walkUpKeepaMultiple } from './repricer-walk-up';
-import { cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
+import { applySkuMax, cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
 import { decideSmart, q4Multiplier, smartCeiling, toggleSmartRule } from './repricer-smart';
 import { AmazonService } from '../amazon/amazon.service';
 import {
@@ -383,6 +383,10 @@ export class RepricerService {
         r.minListPrice != null && Number.isFinite(Number(r.minListPrice))
           ? Number(r.minListPrice)
           : null,
+      maxListPrice:
+        r.maxListPrice != null && Number.isFinite(Number(r.maxListPrice))
+          ? Number(r.maxListPrice)
+          : null,
       enabled: r.enabled,
       updatedAt: r.updatedAt,
     }));
@@ -436,12 +440,51 @@ export class RepricerService {
       select: { id: true },
     });
     if (!productOk) throw new BadRequestException('SKU is not available for your organization');
+    const existingMax = await (this.prisma as any).repricerSelectedSku.findUnique({
+      where: { orgId_productId: { orgId, productId: pid } },
+      select: { maxListPrice: true },
+    });
+    const max = existingMax?.maxListPrice != null ? Number(existingMax.maxListPrice) : null;
+    if (floor != null && max != null && Number.isFinite(max) && floor > max + 0.001) {
+      throw new BadRequestException(`Minimum price must be at most the maximum of ${max.toFixed(2)}`);
+    }
     await (this.prisma as any).repricerSelectedSku.upsert({
       where: { orgId_productId: { orgId, productId: pid } },
       create: { orgId, productId: pid, ruleSetId: null, enabled: true, minListPrice: floor },
       update: { enabled: true, minListPrice: floor },
     });
     return { ok: true as const, minListPrice: floor, selected: await this.getSelectedSkus(orgId) };
+  }
+
+  /** Hard list-price ceiling for one SKU. Repricing will not go above it. */
+  async setSkuMaxListPrice(orgId: string, productId: string, maxListPriceRaw: unknown) {
+    const pid = productId.trim();
+    if (!pid) throw new BadRequestException('productId is required');
+    const raw = maxListPriceRaw == null || maxListPriceRaw === '' ? null : Number(maxListPriceRaw);
+    const cap = raw == null ? null : Math.round(raw * 100) / 100;
+    if (cap != null && (!Number.isFinite(cap) || cap <= 0)) {
+      throw new BadRequestException('Maximum price must be greater than 0');
+    }
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const productOk = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
+      select: { id: true },
+    });
+    if (!productOk) throw new BadRequestException('SKU is not available for your organization');
+    const existing = await (this.prisma as any).repricerSelectedSku.findUnique({
+      where: { orgId_productId: { orgId, productId: pid } },
+      select: { minListPrice: true },
+    });
+    const min = existing?.minListPrice != null ? Number(existing.minListPrice) : null;
+    if (cap != null && min != null && Number.isFinite(min) && cap + 0.001 < min) {
+      throw new BadRequestException(`Maximum price must be at least the minimum of ${min.toFixed(2)}`);
+    }
+    await (this.prisma as any).repricerSelectedSku.upsert({
+      where: { orgId_productId: { orgId, productId: pid } },
+      create: { orgId, productId: pid, ruleSetId: null, enabled: true, maxListPrice: cap },
+      update: { enabled: true, maxListPrice: cap },
+    });
+    return { ok: true as const, maxListPrice: cap, selected: await this.getSelectedSkus(orgId) };
   }
 
   /**
@@ -487,6 +530,14 @@ export class RepricerService {
     const min = own?.minListPrice != null ? Number(own.minListPrice) : null;
     if (min != null && Number.isFinite(min) && price + 0.001 < min) {
       throw new BadRequestException(`Price is below this SKU's minimum of ${min.toFixed(2)}`);
+    }
+    const ownMax = await (this.prisma as any).repricerSelectedSku.findUnique({
+      where: { orgId_productId: { orgId, productId: pid } },
+      select: { maxListPrice: true },
+    });
+    const max = ownMax?.maxListPrice != null ? Number(ownMax.maxListPrice) : null;
+    if (max != null && Number.isFinite(max) && price > max + 0.001) {
+      throw new BadRequestException(`Price is above this SKU's maximum of ${max.toFixed(2)}`);
     }
     const ctx = await this.amazonService.getOrgAmazonSpApiListingContext(orgId);
     if (!ctx.sellerId) {
@@ -832,12 +883,18 @@ export class RepricerService {
     const ruleSetId = String(active.id);
     const keptFloors = await (this.prisma as any).repricerSelectedSku.findMany({
       where: { orgId, productId: { in: unique } },
-      select: { productId: true, minListPrice: true },
+      select: { productId: true, minListPrice: true, maxListPrice: true },
     });
     const floorByProduct = new Map<string, unknown>(
       (keptFloors ?? []).map((r: { productId: string; minListPrice: unknown }) => [
         String(r.productId),
         r.minListPrice,
+      ]),
+    );
+    const capByProduct = new Map<string, unknown>(
+      (keptFloors ?? []).map((r: { productId: string; maxListPrice: unknown }) => [
+        String(r.productId),
+        r.maxListPrice,
       ]),
     );
     await (this.prisma as any).repricerSelectedSku.deleteMany({ where: { orgId } });
@@ -849,6 +906,7 @@ export class RepricerService {
         ruleSetId,
         enabled: true,
         minListPrice: floorByProduct.get(pid) ?? null,
+        maxListPrice: capByProduct.get(pid) ?? null,
       })),
       skipDuplicates: true,
     });
@@ -2654,7 +2712,11 @@ export class RepricerService {
       where: {
         orgId,
         enabled: true,
-        OR: [{ ruleSetId: { not: null } }, { minListPrice: { not: null } }],
+        OR: [
+          { ruleSetId: { not: null } },
+          { minListPrice: { not: null } },
+          { maxListPrice: { not: null } },
+        ],
       },
       include: {
         product: {
@@ -2894,6 +2956,63 @@ export class RepricerService {
             });
           }
         }
+        const skuHardMaxOnly =
+          (row as any).maxListPrice != null ? Number((row as any).maxListPrice) : null;
+        if (
+          skuHardMaxOnly != null &&
+          Number.isFinite(skuHardMaxOnly) &&
+          skuHardMaxOnly > 0 &&
+          listed != null &&
+          Number.isFinite(listed) &&
+          listed > skuHardMaxOnly + 0.009 &&
+          (floor == null || skuHardMaxOnly + 0.009 >= floor) &&
+          !outOfStock &&
+          opts?.dryRun === false &&
+          creds &&
+          sellerId
+        ) {
+          const cap = Math.floor(skuHardMaxOnly * 100) / 100;
+          const sku = String(row.product?.sku ?? '');
+          try {
+            await this.patchAmazonListingPrice(
+              creds,
+              sellerId,
+              sku,
+              cap,
+              row.product?.productType != null ? String(row.product.productType) : null,
+              { orgId, asin: row.product?.asin != null ? String(row.product.asin) : null },
+            );
+            await this.prisma.product.update({
+              where: { id: row.product.id },
+              data: { currentListedPrice: cap as any, currentListedPriceUpdatedAt: new Date() } as any,
+            });
+            await (this.prisma as any).repricerLog.create({
+              data: {
+                orgId,
+                productId: row.productId,
+                sku,
+                kind: 'decision',
+                message: `Lowered to SKU maximum ${listed.toFixed(2)} → ${cap.toFixed(2)} (no pricing rule).`,
+                prevPrice: listed,
+                nextPrice: cap,
+                context: { dryRun: false, skuMaxOnly: true },
+              },
+            });
+          } catch (e) {
+            await (this.prisma as any).repricerLog.create({
+              data: {
+                orgId,
+                productId: row.productId,
+                sku,
+                kind: 'error',
+                message: `SKU maximum lower failed: ${e instanceof Error ? e.message : String(e)}`,
+                prevPrice: listed,
+                nextPrice: cap,
+                context: { dryRun: false, skuMaxOnly: true },
+              },
+            });
+          }
+        }
         processed += 1;
         continue;
       }
@@ -2909,8 +3028,14 @@ export class RepricerService {
         (n): n is number => n != null && Number.isFinite(n) && n > 0,
       );
       const minListPriceRule = floors.length ? Math.max(...floors) : null;
-      const maxListPriceRule =
+      const ruleCeil =
         preset.rule1MaxListPrice != null ? Number(preset.rule1MaxListPrice) : null;
+      const skuHardMax =
+        (row as any).maxListPrice != null ? Number((row as any).maxListPrice) : null;
+      const ceilings = [ruleCeil, skuHardMax].filter(
+        (n): n is number => n != null && Number.isFinite(n) && n > 0,
+      );
+      const maxListPriceRule = ceilings.length ? Math.min(...ceilings) : null;
       const minRoiPct = preset.rule1MinRoiPct != null ? Number(preset.rule1MinRoiPct) : null;
       const maxRoiPct = preset.rule1MaxRoiPct != null ? Number(preset.rule1MaxRoiPct) : null;
       const strategy = String(preset.rule1Strategy ?? '').trim();
@@ -3041,6 +3166,7 @@ export class RepricerService {
       let usedOffers = false;
       let gateReason: string | null = null;
       let shadowOnly = false;
+      let protectionFloor: number | null = minListPriceRule;
       if (ruleExpired) {
         gateReason = 'rule_expired';
         message = 'No change: pricing rule end date has passed (rule paused).';
@@ -3400,6 +3526,7 @@ export class RepricerService {
             minProfit,
             buffer,
           });
+          protectionFloor = floor ?? minListPriceRule;
           let proposed = nextPrice;
           if (strategy === 'smart_repricing' && floor != null) {
             const snap = await this.readSmartSnapshot(orgId, p, marketplaceId);
@@ -3460,6 +3587,28 @@ export class RepricerService {
             nextPrice = guarded.price;
             if (guarded.reason) gateReason = guarded.reason;
           }
+          if (skuHardMax != null && Number.isFinite(skuHardMax) && skuHardMax > 0) {
+            const capped = applySkuMax(nextPrice, skuHardMax, floor);
+            if (
+              capped != null &&
+              nextPrice != null &&
+              Math.round(capped * 100) !== Math.round(nextPrice * 100)
+            ) {
+              nextPrice = capped;
+              gateReason = 'sku_max';
+            } else if (capped != null) {
+              nextPrice = capped;
+            }
+            if (
+              current != null &&
+              Number.isFinite(current) &&
+              current > skuHardMax + 0.009 &&
+              (floor == null || skuHardMax + 0.009 >= floor)
+            ) {
+              nextPrice = Math.floor(skuHardMax * 100) / 100;
+              gateReason = 'sku_max';
+            }
+          }
         }
 
         const skipWouldRaiseFloor =
@@ -3471,6 +3620,36 @@ export class RepricerService {
 
         if (skipNoBuyBox && !skipWouldRaiseFloor) {
           message = skipMessageOverride ?? RepricerService.SKIP_NO_BUY_BOX_UNCHANGED_MSG;
+          nextPrice = current;
+        }
+        if (skuHardMax != null && Number.isFinite(skuHardMax) && skuHardMax > 0) {
+          const capSource = nextPrice ?? current;
+          const capped = applySkuMax(capSource, skuHardMax, protectionFloor);
+          if (
+            capped != null &&
+            current != null &&
+            Math.round(capped * 100) !== Math.round(Number(capSource ?? current) * 100)
+          ) {
+            nextPrice = capped;
+            gateReason = 'sku_max';
+          } else if (capped != null && nextPrice != null) {
+            nextPrice = capped;
+          }
+          if (
+            current != null &&
+            Number.isFinite(current) &&
+            current > skuHardMax + 0.009 &&
+            (protectionFloor == null || skuHardMax + 0.009 >= protectionFloor)
+          ) {
+            nextPrice = Math.floor(skuHardMax * 100) / 100;
+            gateReason = 'sku_max';
+            if (skipNoBuyBox) {
+              message = `Lowered to SKU maximum ${current.toFixed(2)} → ${nextPrice.toFixed(2)}.`;
+              skipNoBuyBox = false;
+            }
+          }
+        }
+        if (skipNoBuyBox && !skipWouldRaiseFloor) {
           nextPrice = current;
         } else if (
           nextPrice != null &&
@@ -4049,8 +4228,11 @@ export class RepricerService {
       const ruleFloor = r1('rule1MinListPrice');
       const ruleCeil = r1('rule1MaxListPrice');
       const skuMin = toNumOrNull(row.minListPrice);
+      const skuMax = toNumOrNull(row.maxListPrice);
       const floors = [ruleFloor, skuMin].filter((n): n is number => n != null && n > 0);
       const minListPriceRule = floors.length ? Math.max(...floors) : null;
+      const ceilCandidates = [ruleCeil, skuMax].filter((n): n is number => n != null && n > 0);
+      const maxListPriceRule = ceilCandidates.length ? Math.min(...ceilCandidates) : null;
 
       if (boundsFeeModel && feeAtCurrent != null && current != null && current > 0) {
         const modelled = Math.abs(boundsFeeModel.k * current + boundsFeeModel.b);
@@ -4065,7 +4247,7 @@ export class RepricerService {
             minRoiPct,
             maxRoiPct,
             minListPrice: minListPriceRule,
-            maxListPrice: ruleCeil,
+            maxListPrice: maxListPriceRule,
             feeModel: boundsFeeModel,
           })
         : null;

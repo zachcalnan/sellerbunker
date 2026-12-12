@@ -1,4 +1,4 @@
-import { cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
+import { applySkuMax, cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
 import { decideSmart, toggleSmartRule } from './repricer-smart';
 
 const model = { k: 0.2, b: 3 };
@@ -56,6 +56,12 @@ describe('price protection', () => {
     });
     expect(out.price).toBeGreaterThanOrEqual(90);
     expect(out.price!).toBeLessThanOrEqual(97);
+  });
+
+  it('never lets a price pass the SKU maximum', () => {
+    expect(applySkuMax(42.5, 30, 20)).toBe(30);
+    expect(applySkuMax(28, 30, 20)).toBe(28);
+    expect(applySkuMax(42.5, 30, 35)).toBe(42.5);
   });
 
   it('blocks a price that is still under the floor', () => {

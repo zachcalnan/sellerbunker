@@ -93,6 +93,20 @@ export function enforceProtection(opts: {
   return { price: proposed, reason: floor != null && proposed <= floor + 0.001 ? 'floor_above_max' : null };
 }
 
+/** Cap a price at the SKU maximum. The protected floor still wins if it sits above that maximum. */
+export function applySkuMax(
+  price: number | null,
+  skuMax: number | null,
+  floor: number | null,
+): number | null {
+  if (price == null || !Number.isFinite(price)) return price;
+  if (skuMax == null || !Number.isFinite(skuMax) || skuMax <= 0) return price;
+  const cap = Math.floor(skuMax * 100) / 100;
+  if (floor != null && Number.isFinite(floor) && floor > cap + 0.009) return price;
+  if (price > cap + 0.001) return floor != null && floor > cap ? floor : cap;
+  return price;
+}
+
 function positive(n: number | null): number | null {
   return n != null && Number.isFinite(n) && n > 0 ? n : null;
 }

@@ -61,6 +61,7 @@ type SelectedSku = {
   ruleSetId?: string | null;
   ruleSetName?: string | null;
   minListPrice?: number | null;
+  maxListPrice?: number | null;
 };
 
 type RuleForm = {
@@ -543,6 +544,8 @@ export default function RepricerPage() {
   /** Last-clicked SKU row — use "Apply" on a saved rule to assign it to that preset. */
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
   const [minDraft, setMinDraft] = useState<Record<string, string>>({});
+  const [maxDraft, setMaxDraft] = useState<Record<string, string>>({});
+  const [maxSaving, setMaxSaving] = useState<string | null>(null);
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
   const [priceSaving, setPriceSaving] = useState<string | null>(null);
   const [minSaving, setMinSaving] = useState<string | null>(null);
@@ -956,6 +959,43 @@ export default function RepricerPage() {
       }
     },
     [minDraft, assignments, authHeaders, baseUrl, load],
+  );
+
+  const saveSkuMax = useCallback(
+    async (productId: string) => {
+      const existing = assignments.find((s) => s.productId === productId);
+      const raw = (
+        maxDraft[productId] ??
+        (existing?.maxListPrice != null ? String(existing.maxListPrice) : "")
+      ).trim();
+      const maxListPrice = raw === "" ? null : Number(raw);
+      if (maxListPrice != null && (!Number.isFinite(maxListPrice) || maxListPrice <= 0)) {
+        setErr("Maximum price must be greater than 0. Leave it blank to clear the ceiling.");
+        return;
+      }
+      setMaxSaving(productId);
+      setErr(null);
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(`${baseUrl}/api/repricer/sku-max`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, maxListPrice }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          selected?: SelectedSku[];
+        };
+        if (!res.ok) throw new Error(data?.message ?? "Could not save maximum price");
+        if (Array.isArray(data.selected)) setAssignments(data.selected);
+        else await load();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not save maximum price");
+      } finally {
+        setMaxSaving(null);
+      }
+    },
+    [maxDraft, assignments, authHeaders, baseUrl, load],
   );
 
   const pushFixedPrice = useCallback(
@@ -1988,6 +2028,11 @@ export default function RepricerPage() {
                               Min £{assigned.minListPrice.toFixed(2)}
                             </span>
                           ) : null}
+                          {assigned?.maxListPrice != null && assigned.maxListPrice > 0 ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-800 ring-1 ring-sky-600/30 dark:text-sky-200">
+                              Max £{assigned.maxListPrice.toFixed(2)}
+                            </span>
+                          ) : null}
                           {c.asin ? (
                             <>
                               <span
@@ -2034,6 +2079,11 @@ export default function RepricerPage() {
                             {assigned.minListPrice != null && assigned.minListPrice > 0 ? (
                               <span className="ml-2 font-semibold text-amber-300">
                                 Min £{assigned.minListPrice.toFixed(2)}
+                              </span>
+                            ) : null}
+                            {assigned.maxListPrice != null && assigned.maxListPrice > 0 ? (
+                              <span className="ml-2 font-semibold text-sky-300">
+                                Max £{assigned.maxListPrice.toFixed(2)}
                               </span>
                             ) : null}
                           </div>
@@ -2128,6 +2178,35 @@ export default function RepricerPage() {
                         </button>
                         <span className="text-[10px] text-[var(--muted-foreground)]">
                           Repricer will not list this SKU below this price.
+                        </span>
+                        <label className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                          Maximum price
+                        </label>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={
+                            maxDraft[c.productId] ??
+                            (assigned?.maxListPrice != null ? String(assigned.maxListPrice) : "")
+                          }
+                          onChange={(e) =>
+                            setMaxDraft((prev) => ({ ...prev, [c.productId]: e.target.value }))
+                          }
+                          placeholder="Never go above"
+                          className="w-32 rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-2 py-1 text-sm tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          disabled={maxSaving === c.productId}
+                          onClick={() => void saveSkuMax(c.productId)}
+                          className="rounded-lg border border-[var(--surface-border)] px-3 py-1 text-xs font-semibold text-[var(--foreground)] disabled:opacity-50"
+                        >
+                          {maxSaving === c.productId ? "Saving…" : "Save maximum"}
+                        </button>
+                        <span className="text-[10px] text-[var(--muted-foreground)]">
+                          Repricer will not list this SKU above this price.
                         </span>
                         {!assigned?.ruleSetId ? (
                           <>

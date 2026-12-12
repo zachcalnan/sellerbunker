@@ -159,6 +159,19 @@ export class RepricerController {
     );
   }
 
+  /** Hard maximum list price for one SKU. */
+  @Post('sku-max')
+  async setSkuMax(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { productId?: string; maxListPrice?: number | null },
+  ) {
+    return this.repricer.setSkuMaxListPrice(
+      req.user.orgId,
+      typeof body?.productId === 'string' ? body.productId : '',
+      body?.maxListPrice,
+    );
+  }
+
   /** Hard minimum list price for one SKU already on a pricing rule. */
   @Post('sku-min')
   async setSkuMin(
