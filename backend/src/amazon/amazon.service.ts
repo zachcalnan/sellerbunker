@@ -290,15 +290,38 @@ export class AmazonService {
       profitLabel: texts.profitLabel,
     };
 
-    if (!orgId) {
-      await this.pushService.notifyUser(userId, payload);
-      return;
+    const dedupeKey = `sale:v2:${args.amazonOrderId}`;
+    const dedupeTtlSec = 60 * 60 * 48;
+
+    try {
+      if (!orgId) {
+        if (await this.pushService.wasDedupeHit(dedupeKey)) return;
+        const { sent } = await this.pushService.notifyUser(userId, payload);
+        if (sent > 0) await this.pushService.markDedupe(dedupeKey, dedupeTtlSec);
+        else {
+          this.logger.warn(
+            `[sale-push] sent=0 userId=${userId.slice(0, 8)}… order=${args.amazonOrderId}`,
+          );
+        }
+        return;
+      }
+      const result = await this.pushService.notifyOrg(orgId, payload, {
+        dedupeKey,
+        dedupeTtlSec,
+        alsoUserIds: [userId],
+        dedupeAfterSuccess: true,
+      });
+      if (!result.skipped && result.sent === 0) {
+        this.logger.warn(
+          `[sale-push] sent=0 orgId=${orgId.slice(0, 8)}… order=${args.amazonOrderId}`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `[sale-push] failed order=${args.amazonOrderId}: ${msg}`,
+      );
     }
-    await this.pushService.notifyOrg(orgId, payload, {
-      dedupeKey: `sale:${args.amazonOrderId}`,
-      dedupeTtlSec: 60 * 60 * 48,
-      alsoUserIds: [userId],
-    });
   }
 
   private async notifyLowStockPush(
@@ -5637,7 +5660,11 @@ export class AmazonService {
       },
     });
 
-    const nowSafe = new Date(Date.now() - 5 * 60 * 1000);
+    // Amazon requires CreatedBefore ≤ now−2min. Hot sync uses ~2m so a recorded sale
+    // can notify within a couple of minutes instead of waiting out a 5-minute lag.
+    const nowSafe = new Date(
+      Date.now() - (hotSync ? 125 * 1000 : 5 * 60 * 1000),
+    );
     const maxDaysAllowed = await this.orderSyncMaxDaysForUser(userId);
     const requested = hotSync
       ? AmazonService.SYNC_ORDERS_HOT_DAYS
@@ -6599,15 +6626,20 @@ export class AmazonService {
             (this.prisma as any).order.create({ data: createData }),
           );
 
-      if (isNewAmazonOrder) {
+      {
         const st = String(apiOrderStatus ?? '').toLowerCase();
         const cancelled =
           st.includes('cancel') || st.includes('unfulfillable');
-        // Pending orders sometimes lack OrderTotal yet — still notify on new sync.
-        if (
+        const recentForRetry =
+          Date.now() - orderDate.getTime() < 12 * 60 * 60 * 1000;
+        // Notify as soon as the sale is recorded. Retry recent orders whose
+        // first push never reached a device. Skip initial-sync floods.
+        const shouldNotifySale =
+          !onProgress &&
           !cancelled &&
-          (Number(totalAmount) > 0 || Boolean(selectedSku || selectedAsin))
-        ) {
+          (Number(totalAmount) > 0 || Boolean(selectedSku || selectedAsin)) &&
+          (isNewAmazonOrder || recentForRetry);
+        if (shouldNotifySale) {
           const titleFromProduct =
             typeof (selectedProduct as { title?: string | null })?.title ===
             'string'
@@ -6620,7 +6652,7 @@ export class AmazonService {
                   (selectedProduct as { imageUrl?: string | null }).imageUrl,
                 )
               : null;
-          void this.notifyNewSalePush(userId, {
+          await this.notifyNewSalePush(userId, {
             amazonOrderId,
             sku: selectedSku,
             asin: selectedAsin,
@@ -6635,7 +6667,7 @@ export class AmazonService {
             title: titleFromProduct,
             imageUrl: imageFromProduct,
             status: apiOrderStatus != null ? String(apiOrderStatus) : null,
-          }).catch(() => undefined);
+          });
         }
       }
 

@@ -165,6 +165,16 @@ export class PushController {
   }
 
   @UseGuards(ClerkAuthGuard)
+  @Get('status')
+  async status(@Req() req: { user: { userId: string } }) {
+    const devices = await this.pushService.countSubscriptions(req.user.userId);
+    return {
+      configured: this.pushService.isConfigured(),
+      devices,
+    };
+  }
+
+  @UseGuards(ClerkAuthGuard)
   @Post('subscribe')
   async subscribe(
     @Req() req: { user: { userId: string; orgId?: string } },

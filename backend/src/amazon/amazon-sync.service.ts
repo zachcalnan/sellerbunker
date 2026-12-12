@@ -85,9 +85,9 @@ export class AmazonSyncService implements OnModuleInit {
       return;
     }
 
-    // Default 30s so new-sale push alerts land quickly.
+    // Default 15s so a newly recorded sale notifies almost immediately.
     const ordersHotEveryMs =
-      Number(process.env.AMAZON_ORDERS_HOT_SYNC_EVERY_MS) || 30 * 1000;
+      Number(process.env.AMAZON_ORDERS_HOT_SYNC_EVERY_MS) || 15 * 1000;
     const ordersFullSyncCron =
       process.env.AMAZON_ORDERS_FULL_SYNC_CRON ?? '0 2 * * *';
     const inventorySyncCron =

@@ -1,4 +1,4 @@
-/* SellerBunker web push service worker — v22 (mobile nav parity + prep center; clear stale shells) */
+/* SellerBunker web push service worker — v23 (immediate sale alerts; keep showing if icon fails) */
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
@@ -72,17 +72,29 @@ async function showSaleNotification(data) {
     badge,
     color,
     renotify: true,
-    requireInteraction: false,
+    requireInteraction: true,
+    silent: false,
+    vibrate: [120, 60, 120],
+    timestamp: Date.now(),
   };
 
   try {
     await self.registration.showNotification(title, base);
   } catch (_) {
-    await self.registration.showNotification(title, {
-      body: "",
-      tag: base.tag,
-      data: base.data,
-    });
+    try {
+      await self.registration.showNotification(title, {
+        body: "",
+        tag: base.tag,
+        data: base.data,
+        renotify: true,
+        requireInteraction: true,
+      });
+    } catch (_) {
+      await self.registration.showNotification(title || "New sale", {
+        body: "",
+        data: base.data,
+      });
+    }
   }
 
   try {

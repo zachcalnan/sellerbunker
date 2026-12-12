@@ -91,6 +91,26 @@ export class PushService {
     });
   }
 
+  async countSubscriptions(userId: string): Promise<number> {
+    return this.prisma.pushSubscription.count({ where: { userId } });
+  }
+
+  async wasDedupeHit(dedupeKey: string): Promise<boolean> {
+    try {
+      return (await this.redis.get(`push:dedupe:${dedupeKey}`)) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  async markDedupe(dedupeKey: string, ttlSec: number): Promise<void> {
+    try {
+      await this.redis.set(`push:dedupe:${dedupeKey}`, '1', ttlSec);
+    } catch {
+      // ignore
+    }
+  }
+
   /** Notify all org members who have a browser subscription. */
   async notifyOrg(
     orgId: string,
@@ -100,56 +120,98 @@ export class PushService {
       dedupeTtlSec?: number;
       /** Always include these user ids (e.g. the seller) even if org lookup is empty. */
       alsoUserIds?: string[];
+      /**
+       * Sale alerts: remember the key only after a device accepted the push,
+       * so a failed send can retry on the next sync instead of going silent for 48h.
+       */
+      dedupeAfterSuccess?: boolean;
     },
   ): Promise<{ sent: number; skipped: boolean }> {
     if (!this.configured) return { sent: 0, skipped: true };
-    if (opts?.dedupeKey) {
-      const key = `push:dedupe:${opts.dedupeKey}`;
-      const ttl = opts.dedupeTtlSec ?? 60 * 60 * 24;
+    const dedupeKey = opts?.dedupeKey;
+    const dedupeTtl = opts?.dedupeTtlSec ?? 60 * 60 * 24;
+    const dedupeAfterSuccess = opts?.dedupeAfterSuccess === true;
+    const lockKey = dedupeKey ? `push:dedupe-lock:${dedupeKey}` : null;
+
+    if (dedupeKey) {
       try {
-        const ok = await this.redis.setIfNotExistsWithExpiry(key, '1', ttl);
-        if (!ok) return { sent: 0, skipped: true };
+        if (dedupeAfterSuccess) {
+          if (await this.wasDedupeHit(dedupeKey)) {
+            return { sent: 0, skipped: true };
+          }
+          if (lockKey) {
+            const locked = await this.redis.setIfNotExistsWithExpiry(
+              lockKey,
+              '1',
+              45,
+            );
+            if (!locked) return { sent: 0, skipped: true };
+          }
+        } else {
+          const ok = await this.redis.setIfNotExistsWithExpiry(
+            `push:dedupe:${dedupeKey}`,
+            '1',
+            dedupeTtl,
+          );
+          if (!ok) return { sent: 0, skipped: true };
+        }
       } catch {
         // If Redis is down, still attempt send (may duplicate).
       }
     }
 
-    const members = await this.prisma.organizationMembership.findMany({
-      where: { orgId },
-      select: { userId: true },
-    });
-    const userIds = Array.from(
-      new Set([
-        ...members.map((m) => m.userId),
-        ...(opts?.alsoUserIds ?? []).filter(Boolean),
-      ]),
-    );
-    if (userIds.length === 0) return { sent: 0, skipped: false };
+    try {
+      const members = await this.prisma.organizationMembership.findMany({
+        where: { orgId },
+        select: { userId: true },
+      });
+      const userIds = Array.from(
+        new Set([
+          ...members.map((m) => m.userId),
+          ...(opts?.alsoUserIds ?? []).filter(Boolean),
+        ]),
+      );
 
-    const subs = await this.prisma.pushSubscription.findMany({
-      where: { userId: { in: userIds } },
-    });
-    if (subs.length === 0) {
-      this.logger.warn(
-        `Push skipped (no subscriptions) orgId=${orgId} tag=${payload.tag ?? ''}`,
+      const subs = await this.prisma.pushSubscription.findMany({
+        where: {
+          OR: [
+            ...(userIds.length > 0 ? [{ userId: { in: userIds } }] : []),
+            { orgId },
+          ],
+        },
+      });
+      const uniqueSubs = Array.from(
+        new Map(subs.map((s) => [s.endpoint, s])).values(),
       );
-      return { sent: 0, skipped: false };
+      if (uniqueSubs.length === 0) {
+        this.logger.warn(
+          `Push skipped (no subscriptions) orgId=${orgId} tag=${payload.tag ?? ''}`,
+        );
+        return { sent: 0, skipped: false };
+      }
+      let sent = 0;
+      for (const sub of uniqueSubs) {
+        const ok = await this.sendToSubscription(sub, payload);
+        if (ok) sent += 1;
+      }
+      if (sent === 0) {
+        this.logger.warn(
+          `Push sent=0 for orgId=${orgId} tag=${payload.tag ?? ''} subs=${uniqueSubs.length}`,
+        );
+      } else {
+        this.logger.log(
+          `Push sent=${sent} orgId=${orgId} tag=${payload.tag ?? ''}`,
+        );
+        if (dedupeKey && dedupeAfterSuccess) {
+          await this.markDedupe(dedupeKey, dedupeTtl);
+        }
+      }
+      return { sent, skipped: false };
+    } finally {
+      if (lockKey && dedupeAfterSuccess) {
+        await this.redis.del(lockKey).catch(() => undefined);
+      }
     }
-    let sent = 0;
-    for (const sub of subs) {
-      const ok = await this.sendToSubscription(sub, payload);
-      if (ok) sent += 1;
-    }
-    if (sent === 0) {
-      this.logger.warn(
-        `Push sent=0 for orgId=${orgId} tag=${payload.tag ?? ''} subs=${subs.length}`,
-      );
-    } else {
-      this.logger.log(
-        `Push sent=${sent} orgId=${orgId} tag=${payload.tag ?? ''}`,
-      );
-    }
-    return { sent, skipped: false };
   }
 
   /** Send a test notification to every subscription for this user. */
@@ -178,44 +240,54 @@ export class PushService {
     },
     payload: PushPayload,
   ): Promise<boolean> {
-    try {
-      const wire = JSON.stringify(payload);
-      // Prove title/body bytes on the wire (U+2705 = ✅) before the push leaves.
-      this.logger.log(
-        `Push wire title=${JSON.stringify(payload.title)} body=${JSON.stringify(payload.body)} hasTick=${wire.includes('\u2705')} endpoint=${sub.endpoint.slice(0, 40)}…`,
-      );
-      await webpush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: { p256dh: sub.p256dh, auth: sub.auth },
-        },
-        wire,
-        {
-          // Prefer immediate delivery (helps when the app is backgrounded / locked).
-          urgency: 'high',
-          // Keep long enough that a brief offline / Doze window still delivers.
-          TTL: 60 * 60 * 24,
-          headers: {
-            Urgency: 'high',
+    const wire = JSON.stringify(payload);
+    this.logger.log(
+      `Push wire title=${JSON.stringify(payload.title)} body=${JSON.stringify(payload.body)} hasTick=${wire.includes('\u2705')} endpoint=${sub.endpoint.slice(0, 40)}…`,
+    );
+
+    const attempts = 3;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
-        },
-      );
-      return true;
-    } catch (e: unknown) {
-      const statusCode =
-        e && typeof e === 'object' && 'statusCode' in e
-          ? Number((e as { statusCode?: number }).statusCode)
-          : 0;
-      if (statusCode === 404 || statusCode === 410) {
-        await this.prisma.pushSubscription.delete({ where: { id: sub.id } }).catch(() => {});
-      } else {
+          wire,
+          {
+            urgency: 'high',
+            TTL: 60 * 60 * 24,
+            headers: {
+              Urgency: 'high',
+            },
+          },
+        );
+        return true;
+      } catch (e: unknown) {
+        const statusCode =
+          e && typeof e === 'object' && 'statusCode' in e
+            ? Number((e as { statusCode?: number }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          await this.prisma.pushSubscription
+            .delete({ where: { id: sub.id } })
+            .catch(() => {});
+          return false;
+        }
+        const retryable =
+          statusCode === 0 ||
+          statusCode === 429 ||
+          statusCode >= 500 ||
+          statusCode === 408;
         this.logger.warn(
-          `Push failed for ${sub.endpoint.slice(0, 48)}…: ${
+          `Push failed for ${sub.endpoint.slice(0, 48)}… attempt=${i + 1}/${attempts} status=${statusCode}: ${
             e instanceof Error ? e.message : String(e)
           }`,
         );
+        if (!retryable || i === attempts - 1) return false;
+        await new Promise((r) => setTimeout(r, 350 * (i + 1)));
       }
-      return false;
     }
+    return false;
   }
 }

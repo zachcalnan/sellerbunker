@@ -22,24 +22,39 @@ export function PushPermissionPrompt() {
   }, [getToken]);
 
   // If permission is already granted, silently re-save the subscription.
-  // (Previously we bailed early and never registered the device on the server.)
+  // Re-run on focus / visibility so a rotated phone endpoint stays registered.
   useEffect(() => {
     if (!isSignedIn) return;
     if (typeof window === "undefined") return;
     if (!("Notification" in window) || !("serviceWorker" in navigator)) return;
-    if (Notification.permission !== "granted") return;
     if (isIosDevice() && !isStandaloneDisplay()) return;
 
     let cancelled = false;
-    void (async () => {
-      const result = await ensureWebPushSubscription({ getToken: saveToken });
-      if (cancelled) return;
-      if (result.ok) {
-        localStorage.setItem(SUBSCRIBED_KEY, "1");
-      }
-    })();
+    const refresh = () => {
+      if (Notification.permission !== "granted") return;
+      void (async () => {
+        const result = await ensureWebPushSubscription({ getToken: saveToken });
+        if (cancelled) return;
+        if (result.ok) {
+          localStorage.setItem(SUBSCRIBED_KEY, "1");
+        }
+      })();
+    };
+
+    refresh();
+    const onVis = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    const intervalId = window.setInterval(refresh, 4 * 60 * 1000);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      window.clearInterval(intervalId);
     };
   }, [isSignedIn, saveToken]);
 
