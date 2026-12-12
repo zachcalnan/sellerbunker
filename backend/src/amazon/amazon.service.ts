@@ -2235,8 +2235,11 @@ export class AmazonService {
           : 0;
     const qtyScale = quantityOrdered / tplQty;
     if (ref !== 0 || fba !== 0 || dig !== 0) {
-      const priceRatio = tplRev > 1e-9 && tgtRev > 1e-9 ? tgtRev / tplRev : 1;
-      const referralLine = Number((ref * priceRatio * qtyScale).toFixed(2));
+      // Referral is a percent of line revenue, so the revenue ratio already
+      // includes quantity. Multiplying by qtyScale as well doubled fees on
+      // multi-unit orders (qty 2 at the same unit price → 4× referral).
+      const priceRatio = tplRev > 1e-9 && tgtRev > 1e-9 ? tgtRev / tplRev : qtyScale;
+      const referralLine = Number((ref * priceRatio).toFixed(2));
       const fbaLine = Number((fba * qtyScale).toFixed(2));
       const digitalLine = Number((dig * qtyScale).toFixed(2));
       const itemFees = Number((referralLine + fbaLine + digitalLine).toFixed(2));
