@@ -1486,8 +1486,12 @@ export class RepricerService {
       const minP = num(ctx.bounds?.minPrice);
       let pos: Pos = 'other';
       if (ctx.weOwnBuyBox === true) pos = 'buyBox';
-      else if (ctx.skipNoBuyBox) pos = 'noBuyBox';
-      else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
+      else if (ctx.skipNoBuyBox) {
+        const buyBox = num(ctx.buyBoxPrice);
+        if (buyBox == null || buyBox <= 0) pos = 'noBuyBox';
+        else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
+        else if (minP != null && cur != null && cur <= minP + 0.02) pos = 'floor';
+      } else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
       else if (minP != null && cur != null && cur <= minP + 0.02) pos = 'floor';
       let move: Move = 'held';
       if (prev != null && next != null && Math.round(next * 100) !== Math.round(prev * 100)) {

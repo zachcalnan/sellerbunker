@@ -1794,10 +1794,10 @@ export default function RepricerPage() {
           <div className="mt-3 grid grid-cols-2 gap-2">
             {(
               [
-                ["Buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
-                ["Lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
-                ["On minimum", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
-                ["No buy box", "noBuyBox", runSummary?.noBuyBox, "text-[var(--foreground)]"],
+                ["SKUs where I hold the buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
+                ["SKUs matching the lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
+                ["SKUs at my minimum rule", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
+                ["SKUs with no featured buy box", "noBuyBox", runSummary?.noBuyBox, "text-[var(--foreground)]"],
               ] as const
             ).map(([label, key, value, tone]) => {
               const active = summaryFocus === key;
@@ -1823,23 +1823,23 @@ export default function RepricerPage() {
                   <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
                     {value ?? "—"}
                   </div>
-                  <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">{label}</div>
+                  <div className="mt-1 text-[11px] leading-snug text-[var(--muted-foreground)]">{label}</div>
                 </button>
               );
             })}
           </div>
           <p className="mt-3 text-[11px] text-[var(--muted-foreground)]">
-            Last pass{" "}
+            Last repricer pass:{" "}
             <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-              {runSummary?.raised ?? 0} up
+              {runSummary?.raised ?? 0} prices raised
             </span>
             {" · "}
             <span className="font-semibold text-rose-700 dark:text-rose-300">
-              {runSummary?.cut ?? 0} down
+              {runSummary?.cut ?? 0} prices lowered
             </span>
             {" · "}
             <span className="font-semibold text-[var(--foreground)]">
-              {runSummary?.held ?? 0} held
+              {runSummary?.held ?? 0} prices left unchanged
             </span>
           </p>
         </div>
@@ -1855,14 +1855,14 @@ export default function RepricerPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--background)]/50 px-3 py-2 text-sm">
               {summaryFocus === "buyBox"
-                ? "Showing ASINs winning the buy box. Click Buy box again to clear."
+                ? "Showing SKUs where I hold the buy box. Click that count again to clear."
                 : summaryFocus === "lowestOffer"
-                  ? "Showing ASINs matching the lowest offer. Click Lowest offer again to clear."
+                  ? "Showing SKUs matching the lowest offer. Click that count again to clear."
                   : summaryFocus === "onMinimum"
-                    ? "Showing ASINs on their minimum. Click On minimum again to clear."
+                    ? "Showing SKUs at my minimum rule. Click that count again to clear."
                     : summaryFocus === "noBuyBox"
-                      ? "Showing ASINs with no buy box. Click No buy box again to clear."
-                      : "All listings (sorted by available stock). Search or paginate to find a SKU."}
+                      ? "Showing SKUs with no featured buy box. Click that count again to clear."
+                      : "All listings, sorted by available stock. Search or use pages to find a SKU."}
             </div>
             <input
               value={query}
