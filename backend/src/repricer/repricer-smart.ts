@@ -16,7 +16,59 @@ export type SmartInputs = {
   salesFellByHalf: boolean;
   stepUpPct: number;
   hasSnapshot: boolean;
+  buyBoxPrice?: number | null;
+  lowestCompetitor?: number | null;
+  /** Keep the current price instead of matching the Buy Box. */
+  stayHigh?: boolean;
 };
+
+export function marketMatchPrice(
+  buyBoxPrice: number | null | undefined,
+  lowestCompetitor: number | null | undefined,
+): number | null {
+  if (buyBoxPrice != null && Number.isFinite(buyBoxPrice) && buyBoxPrice > 0) return buyBoxPrice;
+  if (lowestCompetitor != null && Number.isFinite(lowestCompetitor) && lowestCompetitor > 0) {
+    return lowestCompetitor;
+  }
+  return null;
+}
+
+/** Skip the 3% walk-up when we do not hold the Buy Box and the price is already above the market. */
+export function shouldSkipMarketWalkUp(opts: {
+  weOwnBuyBox: boolean;
+  current: number | null;
+  buyBoxPrice: number | null;
+  lowestCompetitor: number | null;
+}): boolean {
+  if (opts.weOwnBuyBox) return false;
+  if (opts.current == null || !Number.isFinite(opts.current)) return false;
+  const market = marketMatchPrice(opts.buyBoxPrice, opts.lowestCompetitor);
+  return market != null && opts.current > market + 0.009;
+}
+
+/** A walk-up must not pass the Buy Box (or lowest competitor) when we do not hold it. */
+export function capWalkUpAtMarket(opts: {
+  weOwnBuyBox: boolean;
+  current: number | null;
+  nextPrice: number | null;
+  buyBoxPrice: number | null;
+  lowestCompetitor: number | null;
+}): number | null {
+  if (opts.nextPrice == null || !Number.isFinite(opts.nextPrice)) return opts.nextPrice;
+  if (opts.weOwnBuyBox) return opts.nextPrice;
+  const market = marketMatchPrice(opts.buyBoxPrice, opts.lowestCompetitor);
+  if (market == null || opts.current == null || !Number.isFinite(opts.current)) return opts.nextPrice;
+  if (opts.current <= market + 0.009 && opts.nextPrice > market + 0.009) {
+    return Math.round(market * 100) / 100;
+  }
+  return opts.nextPrice;
+}
+
+export function countOffersWithin2Pct(prices: number[], current: number): number {
+  if (!Number.isFinite(current) || current <= 0) return 0;
+  return prices.filter((price) => Number.isFinite(price) && Math.abs(price - current) <= current * 0.02 + 1e-9)
+    .length;
+}
 
 export function smartCeiling(maxPrice: number | null, keepaAvg90: number | null): number | null {
   const caps: number[] = [];
@@ -62,9 +114,15 @@ export function decideSmart(input: SmartInputs): { price: number; branch: SmartB
     return Math.ceil((p - 1e-9) * 100) / 100;
   };
 
+  const matchMarket = (): number => {
+    if (input.stayHigh) return Math.max(current, floor);
+    const market = marketMatchPrice(input.buyBoxPrice, input.lowestCompetitor);
+    if (market == null) return Math.max(current, floor);
+    return Math.max(market, floor);
+  };
+
   if (!input.hasSnapshot) {
-    const normal = input.normalTarget ?? current;
-    return { price: cap(normal), branch: 'E', reason: 'missing_data' };
+    return { price: cap(matchMarket()), branch: 'E', reason: 'missing_data' };
   }
 
   const within2 = input.offersWithin2Pct ?? 0;
@@ -98,8 +156,7 @@ export function decideSmart(input: SmartInputs): { price: number; branch: SmartB
     (input.daysOfCover != null && input.daysOfCover > 45) ||
     (input.daysOfCover != null && input.daysLeft != null && input.daysOfCover > input.daysLeft);
   if (over) {
-    const normal = input.normalTarget ?? current;
-    return { price: cap(normal), branch: 'C', reason: 'C_overstock' };
+    return { price: cap(matchMarket()), branch: 'C', reason: 'C_overstock' };
   }
 
   const crowded =
@@ -110,7 +167,7 @@ export function decideSmart(input: SmartInputs): { price: number; branch: SmartB
     return { price: cap(Math.max(current, floor)), branch: 'D', reason: 'crowded_low_velocity' };
   }
 
-  return { price: cap(input.normalTarget ?? current), branch: 'E', reason: 'E_normal' };
+  return { price: cap(matchMarket()), branch: 'E', reason: 'E_normal' };
 }
 
 export function toggleSmartRule(opts: {

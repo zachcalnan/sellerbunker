@@ -8,7 +8,15 @@ import { marketplaceIdToKeepaDomain } from '../amazon/keepa-deal-check.util';
 import { summarizeKeepaProduct } from '../amazon/keepa-product-summary.util';
 import { applyPriceWalkUp, walkUpCeiling, walkUpKeepaMultiple } from './repricer-walk-up';
 import { applySkuMax, cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
-import { decideSmart, q4Multiplier, smartCeiling, toggleSmartRule } from './repricer-smart';
+import {
+  capWalkUpAtMarket,
+  countOffersWithin2Pct,
+  decideSmart,
+  q4Multiplier,
+  shouldSkipMarketWalkUp,
+  smartCeiling,
+  toggleSmartRule,
+} from './repricer-smart';
 import { AmazonService } from '../amazon/amazon.service';
 import {
   isListingsGetRetryableError,
@@ -387,6 +395,7 @@ export class RepricerService {
         r.maxListPrice != null && Number.isFinite(Number(r.maxListPrice))
           ? Number(r.maxListPrice)
           : null,
+      stayHigh: Boolean(r.stayHigh),
       enabled: r.enabled,
       updatedAt: r.updatedAt,
     }));
@@ -485,6 +494,25 @@ export class RepricerService {
       update: { enabled: true, maxListPrice: cap },
     });
     return { ok: true as const, maxListPrice: cap, selected: await this.getSelectedSkus(orgId) };
+  }
+
+  /** Keep this SKU high instead of matching the Buy Box. */
+  async setSkuStayHigh(orgId: string, productId: string, stayHighRaw: unknown) {
+    const pid = productId.trim();
+    if (!pid) throw new BadRequestException('productId is required');
+    const stayHigh = stayHighRaw === true;
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const productOk = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
+      select: { id: true },
+    });
+    if (!productOk) throw new BadRequestException('SKU is not available for your organization');
+    await (this.prisma as any).repricerSelectedSku.upsert({
+      where: { orgId_productId: { orgId, productId: pid } },
+      create: { orgId, productId: pid, ruleSetId: null, enabled: true, stayHigh },
+      update: { enabled: true, stayHigh },
+    });
+    return { ok: true as const, stayHigh, selected: await this.getSelectedSkus(orgId) };
   }
 
   /**
@@ -883,7 +911,7 @@ export class RepricerService {
     const ruleSetId = String(active.id);
     const keptFloors = await (this.prisma as any).repricerSelectedSku.findMany({
       where: { orgId, productId: { in: unique } },
-      select: { productId: true, minListPrice: true, maxListPrice: true },
+      select: { productId: true, minListPrice: true, maxListPrice: true, stayHigh: true },
     });
     const floorByProduct = new Map<string, unknown>(
       (keptFloors ?? []).map((r: { productId: string; minListPrice: unknown }) => [
@@ -897,6 +925,12 @@ export class RepricerService {
         r.maxListPrice,
       ]),
     );
+    const stayHighByProduct = new Map<string, boolean>(
+      (keptFloors ?? []).map((r: { productId: string; stayHigh?: boolean }) => [
+        String(r.productId),
+        Boolean(r.stayHigh),
+      ]),
+    );
     await (this.prisma as any).repricerSelectedSku.deleteMany({ where: { orgId } });
     if (unique.length === 0) return { ok: true, selected: [] as any[] };
     await (this.prisma as any).repricerSelectedSku.createMany({
@@ -907,6 +941,7 @@ export class RepricerService {
         enabled: true,
         minListPrice: floorByProduct.get(pid) ?? null,
         maxListPrice: capByProduct.get(pid) ?? null,
+        stayHigh: stayHighByProduct.get(pid) ?? false,
       })),
       skipDuplicates: true,
     });
@@ -2330,6 +2365,7 @@ export class RepricerService {
     weOwnBuyBox: boolean;
     hadOffers: boolean;
     keptCount: number;
+    keptPrices: number[];
   } {
     const root = res?.payload ?? res;
     const payload = root?.payload ?? root;
@@ -2415,6 +2451,7 @@ export class RepricerService {
       weOwnBuyBox,
       hadOffers: offers.length > 0,
       keptCount: kept.length,
+      keptPrices: kept.map((k) => k.price),
     };
   }
 
@@ -3073,7 +3110,8 @@ export class RepricerService {
       );
       const needOffers =
         Boolean(creds) &&
-        (ignoreFbm ||
+        (strategy === 'smart_repricing' ||
+          ignoreFbm ||
           ignoreAmazon ||
           onlyWhenBuyBoxFba ||
           ignoreSellerIdSet.size > 0 ||
@@ -3168,6 +3206,7 @@ export class RepricerService {
       let skipNoBuyBox = false;
       let skipMessageOverride: string | null = null;
       let usedOffers = false;
+      let offersWithin2Pct: number | null = null;
       let gateReason: string | null = null;
       let shadowOnly = false;
       let protectionFloor: number | null = minListPriceRule;
@@ -3239,6 +3278,9 @@ export class RepricerService {
                     nextBestOffer: ot.nextBestOffer,
                   };
                   usedOffers = true;
+                }
+                if (current != null && Number.isFinite(current) && current > 0) {
+                  offersWithin2Pct = countOffersWithin2Pct(ot.keptPrices ?? [], Number(current));
                 }
               }
             } catch {
@@ -3451,18 +3493,37 @@ export class RepricerService {
           }),
           multiple: walkUpKeepaMultiple(String(p.id)),
         });
-        const walked = applyPriceWalkUp({
-          productId: String(p.id),
-          current,
-          nextPrice,
-          ceiling: walkCeiling,
-          lastWalkUpAt: (row as any).priceWalkUpAt
-            ? new Date((row as any).priceWalkUpAt)
-            : null,
-          now: new Date(),
-        });
-        nextPrice = walked.nextPrice;
-        walkedUp = walked.walked;
+        const skipSmartWalkUp =
+          strategy === 'smart_repricing' &&
+          shouldSkipMarketWalkUp({
+            weOwnBuyBox,
+            current,
+            buyBoxPrice,
+            lowestCompetitor: bestOfferPrice,
+          });
+        const walked = skipSmartWalkUp
+          ? { nextPrice, walked: false, arm: false }
+          : applyPriceWalkUp({
+              productId: String(p.id),
+              current,
+              nextPrice,
+              ceiling: walkCeiling,
+              lastWalkUpAt: (row as any).priceWalkUpAt
+                ? new Date((row as any).priceWalkUpAt)
+                : null,
+              now: new Date(),
+            });
+        nextPrice =
+          strategy === 'smart_repricing'
+            ? capWalkUpAtMarket({
+                weOwnBuyBox,
+                current,
+                nextPrice: walked.nextPrice,
+                buyBoxPrice,
+                lowestCompetitor: bestOfferPrice,
+              })
+            : walked.nextPrice;
+        walkedUp = walked.walked && nextPrice != null && current != null && nextPrice > current + 0.005;
         walkArm = walked.arm;
         if (walkArm && (row as any).id) {
           await (this.prisma as any).repricerSelectedSku.update({
@@ -3561,7 +3622,11 @@ export class RepricerService {
               ceiling,
               weOwnBuyBox,
               offerCount: snap?.fbaOfferCount != null ? Number(snap.fbaOfferCount) : null,
-              offersWithin2Pct: null,
+              offersWithin2Pct,
+              buyBoxPrice:
+                buyBoxPrice ?? (snap?.buyBoxPrice != null ? Number(snap.buyBoxPrice) : null),
+              lowestCompetitor: bestOfferPrice,
+              stayHigh: Boolean((row as any).stayHigh),
               offersWithin5Pct: snap?.offersWithin5Pct != null ? Number(snap.offersWithin5Pct) : null,
               estMonthlySales: snap?.estMonthlySales != null ? Number(snap.estMonthlySales) : null,
               daysOfCover: cover,

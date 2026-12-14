@@ -1,5 +1,11 @@
 import { applySkuMax, cogsFrozen, enforceProtection, protectedFloor } from './repricer-protection';
-import { decideSmart, toggleSmartRule } from './repricer-smart';
+import {
+  capWalkUpAtMarket,
+  countOffersWithin2Pct,
+  decideSmart,
+  shouldSkipMarketWalkUp,
+  toggleSmartRule,
+} from './repricer-smart';
 
 const model = { k: 0.2, b: 3 };
 
@@ -86,6 +92,8 @@ describe('smart repricing', () => {
     offerCount: 4,
     offersWithin2Pct: 2,
     offersWithin5Pct: 3,
+    buyBoxPrice: 19,
+    lowestCompetitor: 18,
     estMonthlySales: 90,
     daysOfCover: 30,
     daysLeft: 40,
@@ -122,9 +130,121 @@ describe('smart repricing', () => {
   });
 
   it('E uses the normal target when data is missing', () => {
-    const out = decideSmart({ ...base, hasSnapshot: false, normalTarget: 22 });
+    const out = decideSmart({ ...base, hasSnapshot: false, buyBoxPrice: 22, normalTarget: 18 });
     expect(out.branch).toBe('E');
     expect(out.price).toBe(22);
+  });
+
+  it('C moves an overstocked SKU to the Buy Box, not under the floor', () => {
+    const out = decideSmart({
+      ...base,
+      daysOfCover: 60,
+      current: 121.36,
+      buyBoxPrice: 117.77,
+      protectedFloor: 115.87,
+      ceiling: 200,
+      normalTarget: 121.36,
+    });
+    expect(out.branch).toBe('C');
+    expect(out.price).toBe(117.77);
+  });
+
+  it('E moves Corsair toward the Buy Box and stops at the floor', () => {
+    const out = decideSmart({
+      ...base,
+      current: 121.36,
+      buyBoxPrice: 117.77,
+      protectedFloor: 115.87,
+      ceiling: 200,
+      daysOfCover: 30,
+      normalTarget: 121.36,
+    });
+    expect(out.branch).toBe('E');
+    expect(out.price).toBe(117.77);
+    const stepped = enforceProtection({
+      current: 121.36,
+      proposed: out.price,
+      floor: 115.87,
+      maxDropPct: 3,
+      inCooldown: false,
+    });
+    expect(stepped.price).toBeGreaterThanOrEqual(115.87);
+    expect(stepped.price!).toBeLessThan(121.36);
+    expect(stepped.price!).toBeGreaterThanOrEqual(117.77);
+  });
+
+  it('E stays at the floor when the Buy Box is lower', () => {
+    const out = decideSmart({
+      ...base,
+      current: 38,
+      buyBoxPrice: 29,
+      protectedFloor: 38,
+      ceiling: 80,
+      daysOfCover: 30,
+      normalTarget: 38,
+    });
+    expect(out.branch).toBe('E');
+    expect(out.price).toBe(38);
+  });
+
+  it('does not match the Buy Box when the SKU stays high', () => {
+    const out = decideSmart({
+      ...base,
+      current: 40,
+      buyBoxPrice: 29,
+      protectedFloor: 20,
+      ceiling: 80,
+      stayHigh: true,
+      daysOfCover: 30,
+    });
+    expect(out.price).toBe(40);
+  });
+
+  it('uses the lowest competitor when there is no Buy Box', () => {
+    const out = decideSmart({
+      ...base,
+      current: 22,
+      buyBoxPrice: null,
+      lowestCompetitor: 19.5,
+      protectedFloor: 15,
+      daysOfCover: 30,
+    });
+    expect(out.price).toBe(19.5);
+  });
+
+  it('does not walk up above the Buy Box when we do not hold it', () => {
+    expect(
+      shouldSkipMarketWalkUp({
+        weOwnBuyBox: false,
+        current: 39.5,
+        buyBoxPrice: 38.99,
+        lowestCompetitor: 38.99,
+      }),
+    ).toBe(true);
+    expect(
+      capWalkUpAtMarket({
+        weOwnBuyBox: false,
+        current: 38.5,
+        nextPrice: 39.66,
+        buyBoxPrice: 38.99,
+        lowestCompetitor: 38.5,
+      }),
+    ).toBe(38.99);
+  });
+
+  it('counts competitor offers within 2% of the current price', () => {
+    expect(countOffersWithin2Pct([20, 20.3, 22, 19.7], 20)).toBe(3);
+  });
+
+  it('A does not treat a real nearby offer count as zero', () => {
+    const out = decideSmart({
+      ...base,
+      weOwnBuyBox: true,
+      offersWithin2Pct: 2,
+      offerCount: 4,
+      buyBoxPrice: 20,
+    });
+    expect(out.branch).not.toBe('A');
   });
 
   it('no branch can price under the floor', () => {

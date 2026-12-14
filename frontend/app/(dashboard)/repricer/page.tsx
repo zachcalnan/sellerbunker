@@ -62,6 +62,7 @@ type SelectedSku = {
   ruleSetName?: string | null;
   minListPrice?: number | null;
   maxListPrice?: number | null;
+  stayHigh?: boolean;
 };
 
 type RuleForm = {
@@ -1026,6 +1027,29 @@ export default function RepricerPage() {
       }
     },
     [priceDraft, authHeaders, baseUrl, load],
+  );
+
+  const setStayHigh = useCallback(
+    async (productId: string, stayHigh: boolean) => {
+      setErr(null);
+      try {
+        const headers = await authHeaders();
+        const res = await fetch(`${baseUrl}/api/repricer/sku-stay-high`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, stayHigh }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          selected?: SelectedSku[];
+        };
+        if (!res.ok) throw new Error(data?.message ?? "Could not save the stay-high setting");
+        if (Array.isArray(data.selected)) setAssignments(data.selected);
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not save the stay-high setting");
+      }
+    },
+    [authHeaders, baseUrl],
   );
 
   const toggleSmart = useCallback(
@@ -2033,6 +2057,11 @@ export default function RepricerPage() {
                               Max £{assigned.maxListPrice.toFixed(2)}
                             </span>
                           ) : null}
+                          {assigned?.stayHigh ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-800 ring-1 ring-violet-600/30 dark:text-violet-200">
+                              Stay high
+                            </span>
+                          ) : null}
                           {c.asin ? (
                             <>
                               <span
@@ -2253,6 +2282,17 @@ export default function RepricerPage() {
                             ? "Turn off Smart Repricing"
                             : "Activate Smart Repricing"}
                         </button>
+                        {assigned?.ruleSetName === "Smart Repricing" ? (
+                          <label className="flex items-center gap-2 text-[11px] font-semibold text-[var(--muted-foreground)]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(assigned.stayHigh)}
+                              onChange={(e) => void setStayHigh(c.productId, e.target.checked)}
+                              className="h-4 w-4 accent-[var(--sb-accent)]"
+                            />
+                            Stay high and do not match the Buy Box
+                          </label>
+                        ) : null}
                       </form>
                     ) : null}
                   </div>

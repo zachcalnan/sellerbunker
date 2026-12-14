@@ -159,6 +159,19 @@ export class RepricerController {
     );
   }
 
+  /** Keep this SKU high instead of matching the Buy Box. */
+  @Post('sku-stay-high')
+  async setSkuStayHigh(
+    @Req() req: { user: { orgId: string } },
+    @Body() body: { productId?: string; stayHigh?: boolean },
+  ) {
+    return this.repricer.setSkuStayHigh(
+      req.user.orgId,
+      typeof body?.productId === 'string' ? body.productId : '',
+      body?.stayHigh === true,
+    );
+  }
+
   /** Hard maximum list price for one SKU. */
   @Post('sku-max')
   async setSkuMax(
