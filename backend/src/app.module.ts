@@ -17,6 +17,7 @@ import { MarketplaceModule } from './marketplace/marketplace.module';
 import { AffiliateModule } from './affiliate/affiliate.module';
 import { RepricerModule } from './repricer/repricer.module';
 import { PushModule } from './push/push.module';
+import { OrdersModule } from './orders/orders.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { PushModule } from './push/push.module';
     AffiliateModule,
     RepricerModule,
     PushModule,
+    OrdersModule,
   ],
   controllers: [AppController],
   providers: [AppService],
