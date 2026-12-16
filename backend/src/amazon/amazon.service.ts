@@ -4057,7 +4057,10 @@ export class AmazonService {
    * Cached per org. Amounts are positive GBP spend (abs of signed Finances charges).
    * Does **not** include seller-arranged carriers paid outside Amazon.
    */
-  async getShipmentCarrierCosts(orgId: string): Promise<{
+  async getShipmentCarrierCosts(
+    orgId: string,
+    opts?: { scheduled?: boolean },
+  ): Promise<{
     enabled: boolean;
     currency: 'GBP';
     source: 'amazon_finances_inbound_transport';
@@ -4195,17 +4198,23 @@ export class AmazonService {
       byFeeType: Array<{ feeType: string; cost: number }>;
     };
 
+    const cacheTtlSec = opts?.scheduled ? 26 * 60 * 60 : 6 * 60 * 60;
     let body: CarrierCostsBody;
     try {
-      body = await Promise.race([
-        refresh(),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error(`shipment-carrier-costs live budget ${LIVE_BUDGET_MS}ms exceeded`)),
-            LIVE_BUDGET_MS,
-          ),
-        ),
-      ]);
+      body = opts?.scheduled
+        ? await refresh()
+        : await Promise.race([
+            refresh(),
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () =>
+                  reject(
+                    new Error(`shipment-carrier-costs live budget ${LIVE_BUDGET_MS}ms exceeded`),
+                  ),
+                LIVE_BUDGET_MS,
+              ),
+            ),
+          ]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`[getShipmentCarrierCosts] giving up live refresh: ${msg}`);
@@ -4213,7 +4222,7 @@ export class AmazonService {
     }
 
     try {
-      await this.redis.set(cacheKey, JSON.stringify(body), 6 * 60 * 60);
+      await this.redis.set(cacheKey, JSON.stringify(body), cacheTtlSec);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`[getShipmentCarrierCosts] cache write failed: ${msg}`);
