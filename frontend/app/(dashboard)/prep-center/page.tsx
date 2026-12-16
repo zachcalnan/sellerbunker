@@ -161,7 +161,7 @@ export default function PrepCenterPage() {
   );
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div className="flex flex-col gap-4 p-3 sm:gap-6 sm:p-6">
       <SignedOut>
         <SignInButtonWithReturn>Sign in</SignInButtonWithReturn>
       </SignedOut>
@@ -178,7 +178,7 @@ export default function PrepCenterPage() {
         {error ? <p className="text-sm text-red-500">{error}</p> : null}
         {loading && !data ? <p className="text-sm text-[var(--muted-foreground)]">Loading…</p> : null}
 
-        <div className="grid gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Summary label="Units not arrived" value={data ? stageUnits.not_arrived : "—"} active={filter === "not_arrived"} onClick={() => setFilter("not_arrived")} />
           <Summary label="Units waiting at prep" value={data ? stageUnits.at_prep : "—"} active={filter === "at_prep"} onClick={() => setFilter("at_prep")} />
           <Summary label="Units added to shipment" value={data ? stageUnits.added_to_shipment : "—"} active={filter === "added_to_shipment"} onClick={() => setFilter("added_to_shipment")} />
@@ -186,7 +186,50 @@ export default function PrepCenterPage() {
           <Summary label="All" value={data ? stageUnits.all : "—"} active={filter === "all"} onClick={() => setFilter("all")} />
         </div>
 
-        <div className="overflow-x-auto rounded-lg border border-[var(--surface-border)]">
+        <div className="flex flex-col gap-3 md:hidden">
+          {rows.map((r, i) => (
+            <article
+              key={`m-${r.asin}-${r.orderReference}-${i}`}
+              className={`rounded-lg border border-[var(--surface-border)] p-3 ${rowTone(r)}`}
+            >
+              <div className="flex items-start gap-3">
+                {r.imageUrl ? (
+                  <img src={r.imageUrl} alt="" className="h-12 w-12 shrink-0 rounded object-contain" />
+                ) : (
+                  <div className="h-12 w-12 shrink-0 rounded bg-[var(--surface)]" />
+                )}
+                <div className="min-w-0">
+                  <div className="font-medium leading-snug">{r.catalogTitle || r.productName || "—"}</div>
+                  <div className="mt-0.5 font-mono text-xs text-[var(--muted-foreground)]">{r.asin || "—"}</div>
+                  <div className="text-xs text-[var(--muted-foreground)]">{r.sku || "—"}</div>
+                </div>
+              </div>
+              <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <UnitStat label="Checked in" value={`${r.qtyReceived}/${r.qtyExpected || r.qtyReceived}`} />
+                <UnitStat
+                  label="Added"
+                  value={r.stage === "not_arrived" ? "—" : `${r.qtyAddedToShipment ?? 0}/${r.qtyReceived}`}
+                />
+                <UnitStat
+                  label="On FBA"
+                  value={r.stage === "not_arrived" ? "—" : `${r.qtyOnShipments}/${r.qtyReceived}`}
+                />
+              </dl>
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted-foreground)]">
+                <span className="font-medium text-[var(--foreground)]">{stageLabel(r.stage)}</span>
+                <span>{r.orderReference || "No order ref"}</span>
+                <span>{r.dateReceived ? `Checked in ${r.dateReceived}` : "Not checked in"}</span>
+                {r.stage !== "closed" && r.daysAtPrep != null ? <span>{r.daysAtPrep} days</span> : null}
+                {r.location ? <span>Loc {r.location}</span> : null}
+              </div>
+            </article>
+          ))}
+          {!loading && rows.length === 0 ? (
+            <p className="text-sm text-[var(--muted-foreground)]">Nothing in this filter.</p>
+          ) : null}
+        </div>
+
+        <div className="hidden overflow-x-auto rounded-lg border border-[var(--surface-border)] md:block">
           <table className="w-full min-w-[880px] text-sm">
             <thead className="bg-[var(--surface)] text-[var(--muted-foreground)]">
               <tr>
@@ -231,15 +274,7 @@ export default function PrepCenterPage() {
                   <td className="px-3 py-2 tabular-nums">
                     {r.stage === "not_arrived" ? "—" : `${r.qtyOnShipments}/${r.qtyReceived}`}
                   </td>
-                  <td className="px-3 py-2">
-                    {r.stage === "closed"
-                      ? "Sent"
-                      : r.stage === "not_arrived"
-                        ? "Not arrived"
-                        : r.stage === "added_to_shipment"
-                          ? "Added to shipment"
-                          : "At prep"}
-                  </td>
+                  <td className="px-3 py-2">{stageLabel(r.stage)}</td>
                   <td className="px-3 py-2 tabular-nums">
                     {r.stage === "closed" ? "—" : (r.daysAtPrep ?? "—")}
                   </td>
@@ -263,6 +298,22 @@ export default function PrepCenterPage() {
           </p>
         ) : null}
       </SignedIn>
+    </div>
+  );
+}
+
+function stageLabel(stage: LotStage): string {
+  if (stage === "closed") return "Sent";
+  if (stage === "not_arrived") return "Not arrived";
+  if (stage === "added_to_shipment") return "Added to shipment";
+  return "At prep";
+}
+
+function UnitStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-[var(--surface)] px-2 py-2">
+      <dt className="text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">{label}</dt>
+      <dd className="text-base font-semibold tabular-nums">{value}</dd>
     </div>
   );
 }
