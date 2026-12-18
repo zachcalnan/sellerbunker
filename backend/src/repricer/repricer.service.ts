@@ -779,8 +779,8 @@ export class RepricerService {
   }
 
   /**
-   * After FBA inventory sync: enrol SKUs that **just became in stock** and have **never** been in the
-   * repricer cohort (no existing `repricer_selected_skus` row — never creates or updates assignments).
+   * After FBA inventory sync: every SKU with available stock and no pricing rule
+   * gets the 15% ROI rule. Existing rules are left as they are.
    * Uses {@link resolveAutoEnrollRuleSet} (default name hint: "15% 6 months").
    * Opt out: REPRICER_AUTO_ENROLL_IN_STOCK=false
    */
@@ -799,9 +799,6 @@ export class RepricerService {
     }
 
     const onlyIds = [...new Set((opts?.onlyProductIds ?? []).map((id) => String(id).trim()).filter(Boolean))];
-    if (onlyIds.length === 0) {
-      return { ok: true, enrolled: 0, ruleSetId: null, ruleSetName: null };
-    }
 
     const ruleSet = await this.resolveAutoEnrollRuleSet(orgId);
     if (!ruleSet) {
@@ -817,7 +814,10 @@ export class RepricerService {
     }
 
     const already = await (this.prisma as any).repricerSelectedSku.findMany({
-      where: { orgId, productId: { in: onlyIds } },
+      where: {
+        orgId,
+        ...(onlyIds.length ? { productId: { in: onlyIds } } : {}),
+      },
       select: { productId: true, ruleSetId: true },
     });
     const hasAnyRepricerRow = new Set<string>(
@@ -831,14 +831,12 @@ export class RepricerService {
 
     const candidates = await this.prisma.product.findMany({
       where: {
-        id: { in: onlyIds },
+        ...(onlyIds.length ? { id: { in: onlyIds } } : {}),
         userId: { in: userIds },
         sku: { not: '' },
         NOT: { sku: { in: [...RepricerService.REPRICER_AUTO_ENROLL_SYSTEM_SKUS] } },
         asin: { not: null },
-        inventory: {
-          OR: [{ totalQty: { gt: 0 } }, { availableQty: { gt: 0 } }],
-        },
+        inventory: { availableQty: { gt: 0 } },
       },
       select: { id: true, sku: true, asin: true },
     });

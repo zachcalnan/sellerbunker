@@ -15505,7 +15505,6 @@ try {
   }
 
   // Save aggregate totals (per SKU) into Inventory for every org Product with that SKU
-  const newlyInStockProductIds = new Set<string>();
   const allTargetIds: string[] = [];
   for (const agg of aggregateBySku.values()) {
     const productTargets = await ensureOrgProductsForSku(
@@ -15558,15 +15557,6 @@ try {
 
     for (const target of productTargets) {
       const prior = priorInvByProductId.get(target.id);
-      const wasOutOfStock =
-        prior == null ||
-        ((prior.totalQty <= 0 || !Number.isFinite(prior.totalQty)) &&
-          (prior.availableQty <= 0 || !Number.isFinite(prior.availableQty)));
-      const nowInStock = totalQty > 0 || agg.fulfillable > 0;
-      if (wasOutOfStock && nowInStock) {
-        newlyInStockProductIds.add(target.id);
-      }
-
       const priorAvail =
         prior?.availableQty != null && Number.isFinite(prior.availableQty)
           ? prior.availableQty
@@ -15612,9 +15602,7 @@ try {
   });
 
   try {
-    const auto = await this.repricerService.autoEnrollNewInStockSkus(orgId, {
-      onlyProductIds: [...newlyInStockProductIds],
-    });
+    const auto = await this.repricerService.autoEnrollNewInStockSkus(orgId);
     if (auto.enrolled > 0) {
       this.logger.log(
         `[syncFbaInventory] auto-enrolled ${auto.enrolled} SKU(s) to repricer rule "${auto.ruleSetName ?? '?'}"`,
