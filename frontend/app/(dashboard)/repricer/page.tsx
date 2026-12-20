@@ -5,21 +5,27 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMarketplace } from "@/contexts/marketplace-context";
 import { sellerAmpSasLookupUrl } from "@/lib/selleramp";
 
-type SummaryFocus = "buyBox" | "lowestOffer" | "onMinimum" | "noBuyBox";
+type SummaryFocus = "buyBox" | "lowestOffer" | "onMinimum" | "waitingForBounce";
 
 type RunSummary = {
   asins: number;
   buyBox: number;
   lowestOffer: number;
   onMinimum: number;
-  noBuyBox: number;
+  waitingForBounce: number;
   raised: number;
   cut: number;
   held: number;
   buyBoxAsins?: string[];
   lowestOfferAsins?: string[];
   onMinimumAsins?: string[];
-  noBuyBoxAsins?: string[];
+  waitingForBounceAsins?: string[];
+  waitingForBouncePrices?: Array<{
+    productId: string;
+    asin: string;
+    myPrice: number;
+    bestPrice: number;
+  }>;
 };
 
 type CandidateSku = {
@@ -614,8 +620,8 @@ export default function RepricerPage() {
             ? nextSummary?.lowestOfferAsins
             : summaryFocus === "onMinimum"
               ? nextSummary?.onMinimumAsins
-              : summaryFocus === "noBuyBox"
-                ? nextSummary?.noBuyBoxAsins
+              : summaryFocus === "waitingForBounce"
+                ? nextSummary?.waitingForBounceAsins
                 : null;
       if (focusAsins?.length) params.set("asins", focusAsins.join(","));
       const [candRes, selRes] = await Promise.all([
@@ -1821,7 +1827,7 @@ export default function RepricerPage() {
                 ["SKUs where I hold the buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
                 ["SKUs matching the lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
                 ["SKUs at my minimum rule", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
-                ["SKUs with no featured buy box", "noBuyBox", runSummary?.noBuyBox, "text-[var(--foreground)]"],
+                ["In-stock SKUs waiting for a price rise", "waitingForBounce", runSummary?.waitingForBounce, "text-[var(--foreground)]"],
               ] as const
             ).map(([label, key, value, tone]) => {
               const active = summaryFocus === key;
@@ -1884,8 +1890,8 @@ export default function RepricerPage() {
                   ? "Showing SKUs matching the lowest offer. Click that count again to clear."
                   : summaryFocus === "onMinimum"
                     ? "Showing SKUs at my minimum rule. Click that count again to clear."
-                    : summaryFocus === "noBuyBox"
-                      ? "Showing SKUs with no featured buy box. Click that count again to clear."
+                    : summaryFocus === "waitingForBounce"
+                      ? "Showing in-stock SKUs priced above the current best price. Click that count again to clear."
                       : "All listings, sorted by available stock. Search or use pages to find a SKU."}
             </div>
             <input
@@ -2127,6 +2133,28 @@ export default function RepricerPage() {
                         <div className="text-sm font-semibold tabular-nums">
                           {fmtCur(c.currentListedPrice)}
                         </div>
+                        {summaryFocus === "waitingForBounce"
+                          ? (() => {
+                              const bounce = (runSummary?.waitingForBouncePrices ?? []).find(
+                                (row) =>
+                                  row.productId === c.productId ||
+                                  (c.asin != null && row.asin === c.asin.toUpperCase()),
+                              );
+                              if (!bounce) return null;
+                              const gap = Math.round((bounce.myPrice - bounce.bestPrice) * 100) / 100;
+                              return (
+                                <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted-foreground)]">
+                                  My price {fmtCur(bounce.myPrice)}
+                                  {" · "}
+                                  Best price {fmtCur(bounce.bestPrice)}
+                                  {" · "}
+                                  <span className="font-semibold text-amber-800 dark:text-amber-200">
+                                    {fmtCur(gap)} above
+                                  </span>
+                                </div>
+                              );
+                            })()
+                          : null}
                         <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
                           Profit{" "}
                           <span className="font-medium text-[var(--foreground)] tabular-nums">

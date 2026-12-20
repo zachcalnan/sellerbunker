@@ -1448,14 +1448,34 @@ export class RepricerService {
   async getRunSummary(orgId: string) {
     const selected = await (this.prisma as any).repricerSelectedSku.findMany({
       where: { orgId, enabled: true, ruleSetId: { not: null } },
-      select: { product: { select: { id: true, asin: true } } },
+      select: {
+        product: {
+          select: {
+            id: true,
+            asin: true,
+            currentListedPrice: true,
+            inventory: { select: { availableQty: true, totalQty: true } },
+          },
+        },
+      },
     });
     const asinOf = new Map<string, string>();
+    const productOf = new Map<
+      string,
+      { asin: string; price: number | null; availableQty: number }
+    >();
     for (const row of selected ?? []) {
       const id = String(row.product?.id ?? '');
       if (!id) continue;
       const asin = String(row.product?.asin ?? '').trim().toUpperCase();
       asinOf.set(id, asin || id);
+      const listed =
+        row.product?.currentListedPrice != null ? Number(row.product.currentListedPrice) : null;
+      productOf.set(id, {
+        asin: asin || id,
+        price: listed != null && Number.isFinite(listed) && listed > 0 ? listed : null,
+        availableQty: Number(row.product?.inventory?.availableQty ?? 0),
+      });
     }
     const ids = [...asinOf.keys()];
     const summary = {
@@ -1463,14 +1483,20 @@ export class RepricerService {
       buyBox: 0,
       lowestOffer: 0,
       onMinimum: 0,
-      noBuyBox: 0,
+      waitingForBounce: 0,
       raised: 0,
       cut: 0,
       held: 0,
       buyBoxAsins: [] as string[],
       lowestOfferAsins: [] as string[],
       onMinimumAsins: [] as string[],
-      noBuyBoxAsins: [] as string[],
+      waitingForBounceAsins: [] as string[],
+      waitingForBouncePrices: [] as Array<{
+        productId: string;
+        asin: string;
+        myPrice: number;
+        bestPrice: number;
+      }>,
     };
     if (!ids.length) return summary;
 
@@ -1502,6 +1528,7 @@ export class RepricerService {
     const posRank: Record<Pos, number> = { buyBox: 4, lowest: 3, floor: 2, noBuyBox: 1, other: 0 };
     const moveRank: Record<Move, number> = { raised: 2, cut: 1, held: 0 };
     const byAsin = new Map<string, { pos: Pos; move: Move }>();
+    const marketByProduct = new Map<string, number>();
 
     for (const log of logs ?? []) {
       const asin = asinOf.get(String(log.product_id));
@@ -1517,10 +1544,17 @@ export class RepricerService {
       const prev = num(log.prev_price);
       const next = num(log.next_price);
       const minP = num(ctx.bounds?.minPrice);
+      const buyBox = num(ctx.buyBoxPrice);
+      const bestOffer = num(ctx.bestOfferPrice);
+      const marketCandidates = [buyBox, bestOffer].filter(
+        (n): n is number => n != null && n > 0,
+      );
+      if (marketCandidates.length) {
+        marketByProduct.set(String(log.product_id), Math.min(...marketCandidates));
+      }
       let pos: Pos = 'other';
       if (ctx.weOwnBuyBox === true) pos = 'buyBox';
       else if (ctx.skipNoBuyBox) {
-        const buyBox = num(ctx.buyBoxPrice);
         if (buyBox == null || buyBox <= 0) pos = 'noBuyBox';
         else if (near(cur, num(ctx.bestOfferPrice))) pos = 'lowest';
         else if (minP != null && cur != null && cur <= minP + 0.02) pos = 'floor';
@@ -1549,18 +1583,32 @@ export class RepricerService {
       } else if (stat.pos === 'floor') {
         summary.onMinimum += 1;
         summary.onMinimumAsins.push(asin);
-      } else if (stat.pos === 'noBuyBox') {
-        summary.noBuyBox += 1;
-        summary.noBuyBoxAsins.push(asin);
       }
       if (stat.move === 'raised') summary.raised += 1;
       else if (stat.move === 'cut') summary.cut += 1;
       else summary.held += 1;
     }
+    const waitingAsins = new Set<string>();
+    for (const [productId, product] of productOf) {
+      if (!(product.availableQty > 0)) continue;
+      const myPrice = product.price;
+      const bestPrice = marketByProduct.get(productId) ?? null;
+      if (myPrice == null || bestPrice == null) continue;
+      if (myPrice <= bestPrice + 0.02) continue;
+      waitingAsins.add(product.asin);
+      summary.waitingForBouncePrices.push({
+        productId,
+        asin: product.asin,
+        myPrice: Math.round(myPrice * 100) / 100,
+        bestPrice: Math.round(bestPrice * 100) / 100,
+      });
+    }
+    summary.waitingForBounceAsins = [...waitingAsins].sort();
+    summary.waitingForBounce = summary.waitingForBounceAsins.length;
+    summary.waitingForBouncePrices.sort((a, b) => a.asin.localeCompare(b.asin));
     summary.buyBoxAsins.sort();
     summary.lowestOfferAsins.sort();
     summary.onMinimumAsins.sort();
-    summary.noBuyBoxAsins.sort();
     return summary;
   }
 
