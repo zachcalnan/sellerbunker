@@ -1,6 +1,10 @@
 import {
+  fulfillableQtyFromInventoryDetails,
+  inboundQtyFromInventoryDetails,
   isBlankProductCatalogAttr,
   parseFbaInventoryProductName,
+  resolvedCurrentQty,
+  resolvedInboundQty,
 } from './fba-inventory-summary-parse.util';
 
 describe('parseFbaInventoryProductName', () => {
@@ -27,6 +31,58 @@ describe('parseFbaInventoryProductName', () => {
     expect(parseFbaInventoryProductName(null)).toBeNull();
     expect(parseFbaInventoryProductName({})).toBeNull();
     expect(parseFbaInventoryProductName({ productName: '  ' })).toBeNull();
+  });
+});
+
+describe('inboundQtyFromInventoryDetails', () => {
+  it('counts inbound shipped from the plain SP-API keys', () => {
+    expect(
+      inboundQtyFromInventoryDetails({
+        fulfillableQuantity: 0,
+        inboundWorkingQuantity: 0,
+        inboundShippedQuantity: 10,
+        inboundReceivingQuantity: 0,
+      }),
+    ).toBe(10);
+    expect(
+      fulfillableQtyFromInventoryDetails({
+        fulfillableQuantity: 0,
+        inboundShippedQuantity: 10,
+      }),
+    ).toBe(0);
+  });
+
+  it('still reads afnInbound keys', () => {
+    expect(
+      inboundQtyFromInventoryDetails({
+        afnInboundWorkingQuantity: 1,
+        afnInboundShippedQuantity: 2,
+        afnInboundReceivingQuantity: 3,
+      }),
+    ).toBe(6);
+  });
+});
+
+describe('resolvedInboundQty', () => {
+  it('uses inbound shipped when the stored inbound total is 0', () => {
+    expect(
+      resolvedInboundQty({
+        inboundQty: 0,
+        inboundWorkingQty: 0,
+        inboundShippedQty: 10,
+        inboundReceivingQty: 0,
+      }),
+    ).toBe(10);
+  });
+
+  it('adds omitted inbound units back onto a zero total', () => {
+    expect(
+      resolvedCurrentQty({
+        currentQty: 0,
+        inboundQty: 0,
+        inboundShippedQty: 10,
+      }),
+    ).toBe(10);
   });
 });
 

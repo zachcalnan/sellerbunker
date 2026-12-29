@@ -73,8 +73,12 @@ import {
   parseCatalogItemTitle,
 } from './catalog-item-parse.util';
 import {
+  fulfillableQtyFromInventoryDetails,
+  inboundQtyFromInventoryDetails,
   isBlankProductCatalogAttr,
   parseFbaInventoryProductName,
+  resolvedCurrentQty,
+  resolvedInboundQty,
 } from './fba-inventory-summary-parse.util';
 import {
   avgDailyUnitsInStock,
@@ -4965,15 +4969,8 @@ export class AmazonService {
       bySku.set(sku, canonical);
     }
 
-    const inboundFromMp = (m: InvMp | null | undefined): number => {
-      if (!m) return 0;
-      const granular =
-        Math.max(0, Number(m.inboundWorkingQty) || 0) +
-        Math.max(0, Number(m.inboundShippedQty) || 0) +
-        Math.max(0, Number(m.inboundReceivingQty) || 0);
-      if (granular > 0) return granular;
-      return Math.max(0, Number(m.inboundQty) || 0);
-    };
+    const inboundFromMp = (m: InvMp | null | undefined): number =>
+      resolvedInboundQty(m);
 
     // Stored Product Fees estimates are ex-VAT. Non–VAT-registered sellers
     // (and VAT-reg before effective date) should cost fees inc-VAT — same as
@@ -12419,7 +12416,7 @@ export class AmazonService {
           )
         : null;
       const selectedInbound = hasMarketplaceRow
-        ? Number(selectedMarketplace.inboundQty ?? 0)
+        ? resolvedInboundQty(selectedMarketplace)
         : null;
       const selectedIssue = hasMarketplaceRow
         ? Number(
@@ -12429,7 +12426,7 @@ export class AmazonService {
           )
         : null;
       const selectedTotal = hasMarketplaceRow
-        ? Number(selectedMarketplace.currentQty ?? 0)
+        ? resolvedCurrentQty(selectedMarketplace)
         : null;
       return {
       productId: p.id,
@@ -12450,9 +12447,34 @@ export class AmazonService {
       // When a marketplace is selected, use that marketplace row only (no EU-wide aggregate fallback).
       availableQty: marketplaceId ? selectedAvailable : p.inventory?.availableQty ?? null,
       reservedQty: marketplaceId ? selectedReserved : p.inventory?.reservedQty ?? null,
-      inboundQty: marketplaceId ? selectedInbound : p.inventory?.inboundQty ?? null,
+      inboundQty: marketplaceId
+        ? selectedInbound
+        : (() => {
+            const stored = Math.max(0, Number(p.inventory?.inboundQty) || 0);
+            if (stored > 0) return stored;
+            const fromMp = ((p as any).inventoryByMarketplace ?? []).reduce(
+              (sum: number, m: any) => sum + resolvedInboundQty(m),
+              0,
+            );
+            return fromMp > 0 ? fromMp : p.inventory?.inboundQty ?? null;
+          })(),
       issueQty: marketplaceId ? selectedIssue : p.inventory?.issueQty ?? null,
-      totalQty: marketplaceId ? selectedTotal : p.inventory?.totalQty ?? null,
+      totalQty: marketplaceId
+        ? selectedTotal
+        : (() => {
+            const stored = Math.max(0, Number(p.inventory?.totalQty) || 0);
+            const storedInbound = Math.max(0, Number(p.inventory?.inboundQty) || 0);
+            const inbound = (() => {
+              const fromStored = storedInbound;
+              if (fromStored > 0) return fromStored;
+              return ((p as any).inventoryByMarketplace ?? []).reduce(
+                (sum: number, m: any) => sum + resolvedInboundQty(m),
+                0,
+              );
+            })();
+            if (inbound > storedInbound) return stored + (inbound - storedInbound);
+            return p.inventory?.totalQty ?? null;
+          })(),
       inventoryMarketplaceMissing:
         marketplaceId != null && marketplaceId.length > 0 && !hasMarketplaceRow,
       inventoryUpdatedAt:
@@ -12463,11 +12485,11 @@ export class AmazonService {
       byMarketplace: (p as any).inventoryByMarketplace?.map((m: any) => ({
         marketplaceId: m.marketplaceId,
         fulfillableQty: Number(m.fulfillableQty ?? 0),
-        inboundQty: Number(m.inboundQty ?? 0),
+        inboundQty: resolvedInboundQty(m),
         reservedQty: Number(m.reservedQty ?? 0),
         researchingQty: Number(m.researchingQty ?? 0),
         unfulfillableQty: Number(m.unfulfillableQty ?? 0),
-        currentQty: Number(m.currentQty ?? 0),
+        currentQty: resolvedCurrentQty(m),
         fcProcessingQty: Number(m.fcProcessingQty ?? 0),
         customerOrdersQty: Number(m.customerOrdersQty ?? 0),
         transshipmentQty: Number(m.transshipmentQty ?? 0),
@@ -12528,6 +12550,7 @@ export class AmazonService {
     productBySku: Map<string, { sku: string; title: string | null; imageUrl: string | null; asin: string | null }>,
     productByAsin: Map<string, { sku: string; title: string | null; imageUrl: string | null; asin: string | null }>,
     availableBySku: Map<string, number> = new Map(),
+    inboundBySku: Map<string, number> = new Map(),
   ) {
     const product =
       (line.sellerSku ? productBySku.get(line.sellerSku) : undefined) ??
@@ -12547,23 +12570,37 @@ export class AmazonService {
       quantityDisposed: line.quantityDisposed,
       quantityMissing: Math.max(0, line.quantityShipped - line.quantityReceived),
       availableQty: line.sellerSku ? (availableBySku.get(line.sellerSku) ?? 0) : 0,
+      inboundQty: line.sellerSku ? (inboundBySku.get(line.sellerSku) ?? 0) : 0,
     };
   }
 
-  /** Fulfillable units for a SKU. A shipment can show received while none of these are sellable yet. */
+  /**
+   * Per-SKU fulfillable and inbound units. Shipment CHECKED_IN does not mean
+   * every SKU was received or is sellable.
+   */
   private async fulfillableQtyBySku(
     userIds: string[],
     skus: string[],
     marketplaceId?: string,
-  ): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    if (userIds.length === 0 || skus.length === 0) return out;
+  ): Promise<{ availableBySku: Map<string, number>; inboundBySku: Map<string, number> }> {
+    const availableBySku = new Map<string, number>();
+    const inboundBySku = new Map<string, number>();
+    if (userIds.length === 0 || skus.length === 0) {
+      return { availableBySku, inboundBySku };
+    }
     const products = await this.prisma.product.findMany({
       where: { userId: { in: userIds }, sku: { in: skus } },
       select: {
         sku: true,
         inventoryByMarketplace: {
-          select: { marketplaceId: true, fulfillableQty: true },
+          select: {
+            marketplaceId: true,
+            fulfillableQty: true,
+            inboundQty: true,
+            inboundWorkingQty: true,
+            inboundShippedQty: true,
+            inboundReceivingQty: true,
+          },
         },
       },
     });
@@ -12572,13 +12609,24 @@ export class AmazonService {
       const scoped = marketplaceId
         ? rows.filter((row) => row.marketplaceId === marketplaceId)
         : rows;
-      const qty = scoped.reduce(
+      const available = scoped.reduce(
         (max, row) => Math.max(max, Math.max(0, row.fulfillableQty ?? 0)),
         0,
       );
-      out.set(product.sku, Math.max(out.get(product.sku) ?? 0, qty));
+      const inbound = scoped.reduce(
+        (max, row) => Math.max(max, resolvedInboundQty(row)),
+        0,
+      );
+      availableBySku.set(
+        product.sku,
+        Math.max(availableBySku.get(product.sku) ?? 0, available),
+      );
+      inboundBySku.set(
+        product.sku,
+        Math.max(inboundBySku.get(product.sku) ?? 0, inbound),
+      );
     }
-    return out;
+    return { availableBySku, inboundBySku };
   }
 
   /**
@@ -13211,13 +13259,23 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
-    const availableBySku = await this.fulfillableQtyBySku(userIds, skus, marketplaceId);
+    const { availableBySku, inboundBySku } = await this.fulfillableQtyBySku(
+      userIds,
+      skus,
+      marketplaceId,
+    );
     const reimbursements = await this.reimbursementTotalsByShipmentId(userIds, rows);
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
       const items = s.itemLines.map((line) =>
-        this.mapShipmentItemLineDto(line, productBySku, productByAsin, availableBySku),
+        this.mapShipmentItemLineDto(
+          line,
+          productBySku,
+          productByAsin,
+          availableBySku,
+          inboundBySku,
+        ),
       );
       const paid = reimbursements.get(s.shipmentId);
       return {
@@ -13655,7 +13713,7 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
-    const availableBySku = await this.fulfillableQtyBySku(
+    const { availableBySku, inboundBySku } = await this.fulfillableQtyBySku(
       userIds,
       skus,
       marketplaceId,
@@ -13663,7 +13721,13 @@ export class AmazonService {
 
     const resolved = { ...row, ...this.resolveShipmentUnitTotals(row) };
     const items = row.itemLines.map((line) =>
-      this.mapShipmentItemLineDto(line, productBySku, productByAsin, availableBySku),
+      this.mapShipmentItemLineDto(
+        line,
+        productBySku,
+        productByAsin,
+        availableBySku,
+        inboundBySku,
+      ),
     );
     const summary = this.mapShipmentRow({
       ...resolved,
@@ -15048,14 +15112,8 @@ const ingestInventorySummary = (
     if (!sku) return;
 
     const details = s.inventoryDetails ?? s.InventoryDetails ?? {};
-    const fulfillable =
-      details.afnFulfillableQuantity ??
-      details.fulfillableQuantity ??
-      0;
-    const inbound =
-      (details.afnInboundWorkingQuantity ?? 0) +
-      (details.afnInboundShippedQuantity ?? 0) +
-      (details.afnInboundReceivingQuantity ?? 0);
+    const fulfillable = fulfillableQtyFromInventoryDetails(details);
+    const inbound = inboundQtyFromInventoryDetails(details);
 
     const key = `${marketplaceId}::${sku}`;
     const rq = details.reservedQuantity ?? details.ReservedQuantity;

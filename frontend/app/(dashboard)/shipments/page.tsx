@@ -21,6 +21,7 @@ type ShipmentItemLine = {
   quantityDisposed: number;
   quantityMissing: number;
   availableQty?: number;
+  inboundQty?: number;
 };
 
 type ShipmentRow = {
@@ -695,6 +696,11 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                 >
                   Available <span className="font-semibold">{item.availableQty ?? 0}</span>
                 </span>
+                {(item.inboundQty ?? 0) > 0 && (
+                  <span className="text-[var(--foreground)]">
+                    Inbound <span className="font-semibold">{item.inboundQty}</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
