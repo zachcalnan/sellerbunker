@@ -20,6 +20,7 @@ type ShipmentItemLine = {
   quantityDamaged: number;
   quantityDisposed: number;
   quantityMissing: number;
+  availableQty?: number;
 };
 
 type ShipmentRow = {
@@ -684,6 +685,15 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                   }
                 >
                   Missing <span className="font-semibold">{item.quantityMissing}</span>
+                </span>
+                <span
+                  className={
+                    (item.availableQty ?? 0) > 0
+                      ? "text-green-600 dark:text-green-400"
+                      : "text-amber-600 dark:text-amber-400"
+                  }
+                >
+                  Available <span className="font-semibold">{item.availableQty ?? 0}</span>
                 </span>
               </div>
             </div>

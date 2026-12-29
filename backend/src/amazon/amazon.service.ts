@@ -12527,6 +12527,7 @@ export class AmazonService {
     },
     productBySku: Map<string, { sku: string; title: string | null; imageUrl: string | null; asin: string | null }>,
     productByAsin: Map<string, { sku: string; title: string | null; imageUrl: string | null; asin: string | null }>,
+    availableBySku: Map<string, number> = new Map(),
   ) {
     const product =
       (line.sellerSku ? productBySku.get(line.sellerSku) : undefined) ??
@@ -12545,7 +12546,39 @@ export class AmazonService {
       quantityDamaged: line.quantityDamaged,
       quantityDisposed: line.quantityDisposed,
       quantityMissing: Math.max(0, line.quantityShipped - line.quantityReceived),
+      availableQty: line.sellerSku ? (availableBySku.get(line.sellerSku) ?? 0) : 0,
     };
+  }
+
+  /** Fulfillable units for a SKU. A shipment can show received while none of these are sellable yet. */
+  private async fulfillableQtyBySku(
+    userIds: string[],
+    skus: string[],
+    marketplaceId?: string,
+  ): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (userIds.length === 0 || skus.length === 0) return out;
+    const products = await this.prisma.product.findMany({
+      where: { userId: { in: userIds }, sku: { in: skus } },
+      select: {
+        sku: true,
+        inventoryByMarketplace: {
+          select: { marketplaceId: true, fulfillableQty: true },
+        },
+      },
+    });
+    for (const product of products) {
+      const rows = product.inventoryByMarketplace ?? [];
+      const scoped = marketplaceId
+        ? rows.filter((row) => row.marketplaceId === marketplaceId)
+        : rows;
+      const qty = scoped.reduce(
+        (max, row) => Math.max(max, Math.max(0, row.fulfillableQty ?? 0)),
+        0,
+      );
+      out.set(product.sku, Math.max(out.get(product.sku) ?? 0, qty));
+    }
+    return out;
   }
 
   /**
@@ -13178,12 +13211,13 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
+    const availableBySku = await this.fulfillableQtyBySku(userIds, skus, marketplaceId);
     const reimbursements = await this.reimbursementTotalsByShipmentId(userIds, rows);
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
       const items = s.itemLines.map((line) =>
-        this.mapShipmentItemLineDto(line, productBySku, productByAsin),
+        this.mapShipmentItemLineDto(line, productBySku, productByAsin, availableBySku),
       );
       const paid = reimbursements.get(s.shipmentId);
       return {
@@ -13571,7 +13605,7 @@ export class AmazonService {
   async getShipmentDetail(
     orgId: string,
     amazonShipmentId: string,
-    _marketplaceId?: string,
+    marketplaceId?: string,
     preferredUserId?: string,
   ) {
     let { row, userIds } = await this.loadMergedShipmentRow(orgId, amazonShipmentId);
@@ -13579,7 +13613,12 @@ export class AmazonService {
       throw new NotFoundException('Shipment not found');
     }
 
-    if (row.itemLines.length === 0) {
+    const status = String(row.shipmentStatus ?? '').toUpperCase();
+    const atFc = ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED'].includes(status);
+    const short = row.itemLines.some(
+      (line) => (line.quantityReceived ?? 0) < (line.quantityShipped ?? 0),
+    );
+    if (row.itemLines.length === 0 || (atFc && short)) {
       try {
         await this.ensureShipmentItemLinesFromAmazon(
           orgId,
@@ -13616,10 +13655,15 @@ export class AmazonService {
     ];
     const { bySku: productBySku, byAsin: productByAsin } =
       await this.loadShipmentItemProductMaps(userIds, skus, asins);
+    const availableBySku = await this.fulfillableQtyBySku(
+      userIds,
+      skus,
+      marketplaceId,
+    );
 
     const resolved = { ...row, ...this.resolveShipmentUnitTotals(row) };
     const items = row.itemLines.map((line) =>
-      this.mapShipmentItemLineDto(line, productBySku, productByAsin),
+      this.mapShipmentItemLineDto(line, productBySku, productByAsin, availableBySku),
     );
     const summary = this.mapShipmentRow({
       ...resolved,
