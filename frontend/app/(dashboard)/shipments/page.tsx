@@ -22,6 +22,7 @@ type ShipmentItemLine = {
   quantityMissing: number;
   availableQty?: number;
   wereAvailableQty?: number;
+  quantityReachedAvailable?: number;
   inboundQty?: number;
 };
 
@@ -47,6 +48,7 @@ type ShipmentRow = {
   unitsDamaged: number;
   unitsDisposed: number;
   unitsMissing: number;
+  unitsAvailable?: number;
   pickupDate: string | null;
   transportStatus: string | null;
   deliveryDate: string | null;
@@ -584,8 +586,23 @@ function ClaimEmblem({
   );
 }
 
+function availableTone(available: number, sent: number): string {
+  if (sent <= 0) return "text-[var(--muted-foreground)]";
+  if (available >= sent) return "text-green-600 dark:text-green-400";
+  return "text-red-600 dark:text-red-400";
+}
+
 function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
   const items = row.items ?? [];
+  const sent = Math.max(0, row.unitsSent || 0);
+  const checkedIn = Math.max(0, row.unitsReceived || 0);
+  const available = Math.max(0, row.unitsAvailable ?? 0);
+  const reached = Math.min(available, sent);
+  const notAvailableYet = Math.min(
+    Math.max(0, checkedIn - reached),
+    Math.max(0, sent - reached),
+  );
+  const notCheckedIn = Math.max(0, sent - reached - notAvailableYet);
   if (items.length === 0) {
     return (
       <div className="space-y-2">
@@ -629,9 +646,58 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
+      <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--background)] px-3 py-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div className={`text-2xl font-semibold tabular-nums ${availableTone(available, sent)}`}>
+              {available}/{sent}
+            </div>
+            <div className="text-xs text-[var(--muted-foreground)]">Available</div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="rounded-md bg-[var(--surface-hover)] px-2.5 py-1.5">
+              <div className="font-semibold tabular-nums text-[var(--foreground)]">{sent}</div>
+              <div className="text-[var(--muted-foreground)]">Sent</div>
+            </div>
+            <div className="rounded-md bg-[var(--surface-hover)] px-2.5 py-1.5">
+              <div className="font-semibold tabular-nums text-[var(--foreground)]">{checkedIn}</div>
+              <div className="text-[var(--muted-foreground)]">Checked in</div>
+            </div>
+            <div className="rounded-md bg-[var(--surface-hover)] px-2.5 py-1.5">
+              <div className={`font-semibold tabular-nums ${availableTone(available, sent)}`}>{available}</div>
+              <div className="text-[var(--muted-foreground)]">Available</div>
+            </div>
+          </div>
+        </div>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-[var(--surface-hover)]">
+          {reached > 0 && (
+            <div className="bg-emerald-500" style={{ width: `${sent > 0 ? (reached / sent) * 100 : 0}%` }} />
+          )}
+          {notAvailableYet > 0 && (
+            <div className="bg-amber-400" style={{ width: `${sent > 0 ? (notAvailableYet / sent) * 100 : 0}%` }} />
+          )}
+          {notCheckedIn > 0 && (
+            <div className="bg-rose-400" style={{ width: `${sent > 0 ? (notCheckedIn / sent) * 100 : 0}%` }} />
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-[var(--muted-foreground)]">
+          <span>Available {available}</span>
+          <span>Checked in, not available {notAvailableYet}</span>
+          <span>Not checked in {notCheckedIn}</span>
+        </div>
+      </div>
       {items.map((item) => {
         const label = item.title ?? item.sellerSku ?? "Unknown product";
+        const lineSent = Math.max(0, item.quantityShipped || 0);
+        const lineCheckedIn = Math.max(0, item.quantityReceived || 0);
+        const lineAvailable = Math.max(0, item.quantityReachedAvailable ?? 0);
+        const lineReached = Math.min(lineAvailable, lineSent);
+        const lineNotAvailable = Math.min(
+          Math.max(0, lineCheckedIn - lineReached),
+          Math.max(0, lineSent - lineReached),
+        );
+        const lineNotCheckedIn = Math.max(0, lineSent - lineReached - lineNotAvailable);
         return (
           <div
             key={item.id}
@@ -646,9 +712,14 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-[var(--foreground)]">
-                <span className="tabular-nums text-sb-accent">{item.quantityShipped}×</span>{" "}
-                <span className="line-clamp-2">{label}</span>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 text-sm font-medium text-[var(--foreground)]">
+                  <span className="tabular-nums text-sb-accent">{lineSent}×</span>{" "}
+                  <span className="line-clamp-2">{label}</span>
+                </div>
+                <div className={`shrink-0 text-sm font-semibold tabular-nums ${availableTone(lineAvailable, lineSent)}`}>
+                  {lineAvailable}/{lineSent}
+                </div>
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-[var(--muted-foreground)]">
                 {item.asin && (
@@ -661,69 +732,30 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                     SKU <span className="font-mono text-[var(--foreground)]">{item.sellerSku}</span>
                   </span>
                 )}
-                {item.fnsku && (
-                  <span>
-                    FNSKU <span className="font-mono text-[var(--foreground)]">{item.fnsku}</span>
-                  </span>
-                )}
               </div>
-              <div className="mt-2 flex flex-wrap gap-3 text-xs tabular-nums">
-                <span className="text-[var(--foreground)]">
-                  Sent <span className="font-semibold">{item.quantityShipped}</span>
-                </span>
-                <span className="text-[var(--foreground)]">
-                  Checked in <span className="font-semibold">{item.quantityReceived}</span>
-                </span>
-                {item.quantityDamaged > 0 && (
-                  <span className="text-amber-600 dark:text-amber-400">
-                    Damaged <span className="font-semibold">{item.quantityDamaged}</span>
-                  </span>
-                )}
-                <span
-                  className={
-                    item.quantityMissing > 0
-                      ? "text-red-600 dark:text-red-400"
-                      : "text-green-600 dark:text-green-400"
-                  }
-                >
-                  Missing <span className="font-semibold">{item.quantityMissing}</span>
-                </span>
-                <span
-                  className={
-                    (item.availableQty ?? 0) > 0
-                      ? "text-green-600 dark:text-green-400"
-                      : "text-amber-600 dark:text-amber-400"
-                  }
-                >
-                  Available <span className="font-semibold">{item.availableQty ?? 0}</span>
-                </span>
-                <span
-                  className={
-                    (item.wereAvailableQty ?? 0) > 0
-                      ? "text-green-600 dark:text-green-400"
-                      : "text-amber-600 dark:text-amber-400"
-                  }
-                >
-                  Were available <span className="font-semibold">{item.wereAvailableQty ?? 0}</span>
-                </span>
-                {(item.inboundQty ?? 0) > 0 && (
-                  <span className="text-[var(--foreground)]">
-                    Inbound <span className="font-semibold">{item.inboundQty}</span>
-                  </span>
-                )}
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-md bg-[var(--surface-hover)] px-2 py-1.5">
+                  <div className="font-semibold tabular-nums text-[var(--foreground)]">{lineSent}</div>
+                  <div className="text-[var(--muted-foreground)]">Sent</div>
+                </div>
+                <div className="rounded-md bg-[var(--surface-hover)] px-2 py-1.5">
+                  <div className="font-semibold tabular-nums text-[var(--foreground)]">{lineCheckedIn}</div>
+                  <div className="text-[var(--muted-foreground)]">Checked in</div>
+                </div>
+                <div className="rounded-md bg-[var(--surface-hover)] px-2 py-1.5">
+                  <div className={`font-semibold tabular-nums ${availableTone(lineAvailable, lineSent)}`}>{lineAvailable}</div>
+                  <div className="text-[var(--muted-foreground)]">Available</div>
+                </div>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-[var(--muted-foreground)]">
+                <span>Not checked in {lineNotCheckedIn}</span>
+                <span>Not available yet {lineNotAvailable}</span>
+                {item.quantityDamaged > 0 && <span>Damaged {item.quantityDamaged}</span>}
               </div>
             </div>
           </div>
         );
       })}
-      <div className="flex flex-wrap gap-4 rounded-lg border border-dashed border-[var(--surface-border)] px-3 py-2 text-xs font-medium tabular-nums text-[var(--muted-foreground)]">
-        <span>Shipment total: {row.unitsSent} sent</span>
-        <span>{row.unitsReceived} checked in</span>
-        {row.unitsDamaged > 0 && <span>{row.unitsDamaged} damaged</span>}
-        <span className={row.unitsMissing > 0 ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}>
-          {row.unitsMissing} missing
-        </span>
-      </div>
     </div>
   );
 }
@@ -1096,6 +1128,10 @@ export default function ShipmentsPage() {
                                 <span className="font-semibold tabular-nums text-[var(--foreground)]">
                                   {r.unitsReceived}
                                 </span>
+                                <span className="text-[var(--muted-foreground)]"> · Available </span>
+                                <span className={`font-semibold tabular-nums ${availableTone(r.unitsAvailable ?? 0, r.unitsSent)}`}>
+                                  {r.unitsAvailable ?? 0}
+                                </span>
                               </div>
                               <div>
                                 <span className="text-[var(--muted-foreground)]">Missing </span>
@@ -1147,15 +1183,16 @@ export default function ShipmentsPage() {
                   <table className="w-full table-fixed border-collapse text-sm">
                     <colgroup>
                       <col className="w-[3%]" />
-                      <col className="w-[16%]" />
                       <col className="w-[15%]" />
-                      <col className="w-[12%]" />
+                      <col className="w-[14%]" />
                       <col className="w-[11%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[6%]" />
-                      <col className="w-[8%]" />
                       <col className="w-[10%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[6%]" />
+                      <col className="w-[7%]" />
+                      <col className="w-[9%]" />
                       <col className="w-[8%]" />
+                      <col className="w-[7%]" />
                     </colgroup>
                     <thead>
                       <tr className="border-b border-[var(--surface-border)] text-left text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
@@ -1168,6 +1205,7 @@ export default function ShipmentsPage() {
                         <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Days</th>
                         <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Sent</th>
                         <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Checked in</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Available</th>
                         <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Missing</th>
                       </tr>
                     </thead>
@@ -1255,6 +1293,9 @@ export default function ShipmentsPage() {
                               <td className="px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
                                 {r.unitsReceived}
                               </td>
+                              <td className={`px-2 py-2.5 text-right font-medium tabular-nums ${availableTone(r.unitsAvailable ?? 0, r.unitsSent)}`}>
+                                {r.unitsAvailable ?? 0}
+                              </td>
                               <td
                                 className={`px-2 py-2.5 text-right tabular-nums ${
                                   r.unitsMissing > 0
@@ -1267,7 +1308,7 @@ export default function ShipmentsPage() {
                             </tr>
                             {expanded && (
                               <tr className="border-b border-[var(--surface-border)]">
-                                <td colSpan={10} className="bg-[var(--surface-hover)]/20 px-4 py-3">
+                                <td colSpan={11} className="bg-[var(--surface-hover)]/20 px-4 py-3">
                                   <ShipmentJourney row={r} />
                                   <p className="mb-2 text-xs font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
                                     Unit breakdown
