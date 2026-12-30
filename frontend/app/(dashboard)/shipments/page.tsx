@@ -21,6 +21,7 @@ type ShipmentItemLine = {
   quantityDisposed: number;
   quantityMissing: number;
   availableQty?: number;
+  wereAvailableQty?: number;
   inboundQty?: number;
 };
 
@@ -603,7 +604,7 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                   Sent <span className="font-semibold">{row.unitsSent}</span>
                 </span>
                 <span className="text-[var(--foreground)]">
-                  Received <span className="font-semibold">{row.unitsReceived}</span>
+                  Checked in <span className="font-semibold">{row.unitsReceived}</span>
                 </span>
                 <span
                   className={
@@ -671,7 +672,7 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                   Sent <span className="font-semibold">{item.quantityShipped}</span>
                 </span>
                 <span className="text-[var(--foreground)]">
-                  Received <span className="font-semibold">{item.quantityReceived}</span>
+                  Checked in <span className="font-semibold">{item.quantityReceived}</span>
                 </span>
                 {item.quantityDamaged > 0 && (
                   <span className="text-amber-600 dark:text-amber-400">
@@ -696,6 +697,15 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
                 >
                   Available <span className="font-semibold">{item.availableQty ?? 0}</span>
                 </span>
+                <span
+                  className={
+                    (item.wereAvailableQty ?? 0) > 0
+                      ? "text-green-600 dark:text-green-400"
+                      : "text-amber-600 dark:text-amber-400"
+                  }
+                >
+                  Were available <span className="font-semibold">{item.wereAvailableQty ?? 0}</span>
+                </span>
                 {(item.inboundQty ?? 0) > 0 && (
                   <span className="text-[var(--foreground)]">
                     Inbound <span className="font-semibold">{item.inboundQty}</span>
@@ -708,7 +718,7 @@ function ShipmentItemsBreakdown({ row }: { row: ShipmentRow }) {
       })}
       <div className="flex flex-wrap gap-4 rounded-lg border border-dashed border-[var(--surface-border)] px-3 py-2 text-xs font-medium tabular-nums text-[var(--muted-foreground)]">
         <span>Shipment total: {row.unitsSent} sent</span>
-        <span>{row.unitsReceived} received</span>
+        <span>{row.unitsReceived} checked in</span>
         {row.unitsDamaged > 0 && <span>{row.unitsDamaged} damaged</span>}
         <span className={row.unitsMissing > 0 ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}>
           {row.unitsMissing} missing
@@ -1082,7 +1092,7 @@ export default function ShipmentsPage() {
                                 <span className="font-semibold tabular-nums text-[var(--foreground)]">
                                   {r.unitsSent}
                                 </span>
-                                <span className="text-[var(--muted-foreground)]"> · Recv </span>
+                                <span className="text-[var(--muted-foreground)]"> · Checked in </span>
                                 <span className="font-semibold tabular-nums text-[var(--foreground)]">
                                   {r.unitsReceived}
                                 </span>
@@ -1157,7 +1167,7 @@ export default function ShipmentsPage() {
                         <th className="px-2 py-2.5 font-medium">Checked in</th>
                         <th className="px-2 py-2.5 text-right font-medium">Days</th>
                         <th className="px-2 py-2.5 text-right font-medium">Sent</th>
-                        <th className="px-2 py-2.5 text-right font-medium">Received</th>
+                        <th className="px-2 py-2.5 text-right font-medium">Checked in</th>
                         <th className="px-2 py-2.5 text-right font-medium">Missing</th>
                       </tr>
                     </thead>

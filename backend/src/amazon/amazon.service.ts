@@ -12551,6 +12551,7 @@ export class AmazonService {
     productByAsin: Map<string, { sku: string; title: string | null; imageUrl: string | null; asin: string | null }>,
     availableBySku: Map<string, number> = new Map(),
     inboundBySku: Map<string, number> = new Map(),
+    wereAvailableBySku: Map<string, number> = new Map(),
   ) {
     const product =
       (line.sellerSku ? productBySku.get(line.sellerSku) : undefined) ??
@@ -12570,6 +12571,11 @@ export class AmazonService {
       quantityDisposed: line.quantityDisposed,
       quantityMissing: Math.max(0, line.quantityShipped - line.quantityReceived),
       availableQty: line.sellerSku ? (availableBySku.get(line.sellerSku) ?? 0) : 0,
+      wereAvailableQty: line.sellerSku
+        ? (wereAvailableBySku.get(line.sellerSku) ??
+          availableBySku.get(line.sellerSku) ??
+          0)
+        : 0,
       inboundQty: line.sellerSku ? (inboundBySku.get(line.sellerSku) ?? 0) : 0,
     };
   }
@@ -12627,6 +12633,72 @@ export class AmazonService {
       );
     }
     return { availableBySku, inboundBySku };
+  }
+
+  private shipmentAvailabilityWindowStart(row: {
+    checkedInDate?: Date | null;
+    deliveryDate?: Date | null;
+    createdDate?: Date | null;
+  }): Date | null {
+    return row.checkedInDate ?? row.deliveryDate ?? row.createdDate ?? null;
+  }
+
+  /** Daily peak fulfillable qty per SKU, used to show units that were available after check-in. */
+  private async loadSkuAvailabilityDays(
+    userIds: string[],
+    skus: string[],
+    since: Date | null,
+  ): Promise<Map<string, Array<{ day: Date; availableQty: number }>>> {
+    const out = new Map<string, Array<{ day: Date; availableQty: number }>>();
+    if (userIds.length === 0 || skus.length === 0) return out;
+    const rows = await this.prisma.inventoryAvailabilityDay.findMany({
+      where: {
+        userId: { in: userIds },
+        product: { sku: { in: skus } },
+        ...(since ? { day: { gte: utcDayDate(since) } } : {}),
+      },
+      select: {
+        day: true,
+        availableQty: true,
+        product: { select: { sku: true } },
+      },
+    });
+    const peakBySkuDay = new Map<string, number>();
+    for (const row of rows) {
+      const sku = row.product.sku;
+      const key = `${sku}\0${row.day.toISOString()}`;
+      peakBySkuDay.set(
+        key,
+        Math.max(peakBySkuDay.get(key) ?? 0, Math.max(0, row.availableQty ?? 0)),
+      );
+    }
+    for (const [key, availableQty] of peakBySkuDay) {
+      const sku = key.split('\0')[0]!;
+      const dayIso = key.slice(sku.length + 1);
+      const list = out.get(sku) ?? [];
+      list.push({ day: new Date(dayIso), availableQty });
+      out.set(sku, list);
+    }
+    return out;
+  }
+
+  private wereAvailableBySkuFromDays(
+    skus: string[],
+    availabilityBySku: Map<string, Array<{ day: Date; availableQty: number }>>,
+    availableBySku: Map<string, number>,
+    since: Date | null,
+  ): Map<string, number> {
+    const out = new Map<string, number>();
+    const sinceDay = since ? utcDayDate(since).getTime() : null;
+    for (const sku of skus) {
+      let peak = availableBySku.get(sku) ?? 0;
+      for (const row of availabilityBySku.get(sku) ?? []) {
+        if (sinceDay != null && row.day.getTime() < sinceDay) continue;
+        peak = Math.max(peak, row.availableQty);
+      }
+      out.set(sku, peak);
+    }
+    return out;
   }
 
   /**
@@ -13264,10 +13336,34 @@ export class AmazonService {
       skus,
       marketplaceId,
     );
+    const earliestWindow = rows.reduce<Date | null>((earliest, row) => {
+      const start = this.shipmentAvailabilityWindowStart(row);
+      if (!start) return earliest;
+      if (!earliest || start.getTime() < earliest.getTime()) return start;
+      return earliest;
+    }, null);
+    const availabilityBySku = await this.loadSkuAvailabilityDays(
+      userIds,
+      skus,
+      earliestWindow,
+    );
     const reimbursements = await this.reimbursementTotalsByShipmentId(userIds, rows);
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
+      const lineSkus = [
+        ...new Set(
+          s.itemLines
+            .map((line) => line.sellerSku)
+            .filter((sku): sku is string => sku.length > 0),
+        ),
+      ];
+      const wereAvailableBySku = this.wereAvailableBySkuFromDays(
+        lineSkus,
+        availabilityBySku,
+        availableBySku,
+        this.shipmentAvailabilityWindowStart(s),
+      );
       const items = s.itemLines.map((line) =>
         this.mapShipmentItemLineDto(
           line,
@@ -13275,6 +13371,7 @@ export class AmazonService {
           productByAsin,
           availableBySku,
           inboundBySku,
+          wereAvailableBySku,
         ),
       );
       const paid = reimbursements.get(s.shipmentId);
@@ -13718,6 +13815,17 @@ export class AmazonService {
       skus,
       marketplaceId,
     );
+    const availabilityBySku = await this.loadSkuAvailabilityDays(
+      userIds,
+      skus,
+      this.shipmentAvailabilityWindowStart(row),
+    );
+    const wereAvailableBySku = this.wereAvailableBySkuFromDays(
+      skus,
+      availabilityBySku,
+      availableBySku,
+      this.shipmentAvailabilityWindowStart(row),
+    );
 
     const resolved = { ...row, ...this.resolveShipmentUnitTotals(row) };
     const items = row.itemLines.map((line) =>
@@ -13727,6 +13835,7 @@ export class AmazonService {
         productByAsin,
         availableBySku,
         inboundBySku,
+        wereAvailableBySku,
       ),
     );
     const summary = this.mapShipmentRow({
