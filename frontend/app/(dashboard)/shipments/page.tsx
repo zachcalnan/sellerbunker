@@ -485,8 +485,8 @@ function ShipmentItemThumbnails({
   const extra = unique.length - shown.length;
 
   return (
-    <div className="flex items-center">
-      <div className="flex gap-1">
+    <div className="flex min-w-0 max-w-full items-center overflow-hidden">
+      <div className="flex min-w-0 gap-1">
         {shown.map((item) => {
           const label = item.title ?? item.sellerSku ?? item.asin ?? "Product";
           return (
@@ -1146,29 +1146,29 @@ export default function ShipmentsPage() {
                 <div className="hidden overflow-x-auto md:block">
                   <table className="w-full table-fixed border-collapse text-sm">
                     <colgroup>
-                      <col className="w-[4%]" />
+                      <col className="w-[3%]" />
+                      <col className="w-[16%]" />
+                      <col className="w-[15%]" />
                       <col className="w-[12%]" />
-                      <col className="w-[18%]" />
-                      <col className="w-[14%]" />
-                      <col className="w-[12%]" />
-                      <col className="w-[12%]" />
-                      <col className="w-[7%]" />
-                      <col className="w-[7%]" />
-                      <col className="w-[7%]" />
-                      <col className="w-[7%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[6%]" />
+                      <col className="w-[8%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[8%]" />
                     </colgroup>
                     <thead>
-                      <tr className="border-b border-[var(--surface-border)] text-left text-[11px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">
+                      <tr className="border-b border-[var(--surface-border)] text-left text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
                         <th className="px-2 py-2.5" aria-hidden />
-                        <th className="px-2 py-2.5 font-medium">Items</th>
-                        <th className="px-2 py-2.5 font-medium">Shipment</th>
-                        <th className="px-2 py-2.5 font-medium">Status</th>
-                        <th className="px-2 py-2.5 font-medium">Created</th>
-                        <th className="px-2 py-2.5 font-medium">Checked in</th>
-                        <th className="px-2 py-2.5 text-right font-medium">Days</th>
-                        <th className="px-2 py-2.5 text-right font-medium">Sent</th>
-                        <th className="px-2 py-2.5 text-right font-medium">Checked in</th>
-                        <th className="px-2 py-2.5 text-right font-medium">Missing</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium">Items</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium">Shipment</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium">Status</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium">Created</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium">Check-in</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Days</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Sent</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Checked in</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 text-right font-medium">Missing</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1206,12 +1206,12 @@ export default function ShipmentsPage() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                                 </svg>
                               </td>
-                              <td className="px-2 py-2.5">
-                                <ShipmentItemThumbnails items={r.items ?? []} />
+                              <td className="max-w-0 overflow-hidden px-2 py-2.5">
+                                <ShipmentItemThumbnails items={r.items ?? []} max={4} />
                               </td>
-                              <td className="px-2 py-2.5">
-                                <div className="flex items-center gap-1.5">
-                                  <div className="truncate font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
+                              <td className="max-w-0 px-2 py-2.5">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <div className="min-w-0 truncate font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
                                     {r.shipmentId}
                                   </div>
                                   <ClaimEmblem
