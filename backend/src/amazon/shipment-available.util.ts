@@ -240,6 +240,35 @@ export function firstDateAllShipmentUnitsAvailable(args: {
   );
 }
 
+const FINISHED_SHIPMENT_STATUSES = new Set([
+  'CANCELLED',
+  'DELETED',
+  'CLOSED',
+  'AVAILABLE',
+]);
+
+/**
+ * Units Amazon has received on a still-open shipment that are not sellable yet.
+ * Closed shipments are finished: their shortfall is missing stock, not units
+ * still waiting to become available.
+ */
+export function unitsWaitingToBecomeAvailable(args: {
+  status: string | null | undefined;
+  sent: number;
+  received: number;
+  reachedAvailable: number;
+}): number {
+  const status = String(args.status ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '_');
+  if (FINISHED_SHIPMENT_STATUSES.has(status)) return 0;
+  const sent = Math.max(0, Math.floor(args.sent) || 0);
+  const received = Math.min(sent, Math.max(0, Math.floor(args.received) || 0));
+  const reached = Math.min(received, Math.max(0, Math.floor(args.reachedAvailable) || 0));
+  return Math.max(0, received - reached);
+}
+
 export function calendarDaysBetween(start: Date, end: Date): number {
   return Math.max(
     0,
