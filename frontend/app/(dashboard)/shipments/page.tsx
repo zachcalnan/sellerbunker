@@ -942,6 +942,20 @@ export default function ShipmentsPage() {
     return { units, shipments };
   }, [rows]);
 
+  const waitingToBecomeAvailable = useMemo(() => {
+    let units = 0;
+    for (const row of rows) {
+      const code = normalizeStatusCode(row.lifecycleStatus ?? row.shipmentStatus);
+      if (code === "CANCELLED" || code === "DELETED") continue;
+      const sent = Math.max(0, row.unitsSent || 0);
+      if (sent <= 0) continue;
+      const reached = Math.min(sent, Math.max(0, row.unitsAvailable ?? 0));
+      const missing = Math.max(0, row.unitsMissing || 0);
+      units += Math.max(0, sent - reached - missing);
+    }
+    return units;
+  }, [rows]);
+
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const paginated = useMemo(
@@ -967,6 +981,13 @@ export default function ShipmentsPage() {
 
       <SignedIn>
         <div className="flex flex-col gap-4">
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
+            <p className="text-lg font-semibold text-amber-950 dark:text-amber-100">
+              Waiting for{" "}
+              <span className="tabular-nums">{waitingToBecomeAvailable}</span> unit
+              {waitingToBecomeAvailable !== 1 ? "s" : ""} to become available
+            </p>
+          </div>
           <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface)] px-4 py-3">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <h1 className="text-xl font-semibold text-[var(--foreground)]">FBA Shipments</h1>
