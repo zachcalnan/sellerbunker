@@ -95,6 +95,30 @@ const FILTER_SELECT_CLASS =
 const FILTER_DATE_CLASS =
   "h-8 rounded-lg border border-zinc-600 bg-black px-2 text-xs text-white outline-none [color-scheme:dark]";
 
+function sellerCentralInventoryUrl(marketplaceId: string | null): string {
+  const host =
+    marketplaceId === "A1PA6795UKMFR9"
+      ? "sellercentral.amazon.de"
+      : marketplaceId === "A13V1IB3VIYZZH"
+        ? "sellercentral.amazon.fr"
+        : marketplaceId === "APJ6JRA9NG5V4"
+          ? "sellercentral.amazon.it"
+          : marketplaceId === "A1RKKUPIHCS9HS"
+            ? "sellercentral.amazon.es"
+            : marketplaceId === "A1805IZSGTT6HS"
+              ? "sellercentral.amazon.nl"
+              : marketplaceId === "A2NODRKZP88ZB9"
+                ? "sellercentral.amazon.se"
+                : marketplaceId === "A1C3SOZRARQ6R3"
+                  ? "sellercentral.amazon.pl"
+                  : marketplaceId === "ATVPDKIKX0DER"
+                    ? "sellercentral.amazon.com"
+                    : marketplaceId === "A2EUQ1WTGCTBG2"
+                      ? "sellercentral.amazon.ca"
+                      : "sellercentral.amazon.co.uk";
+  return `https://${host}/inventory`;
+}
+
 function HomeInner() {
   const baseUrl =
     process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
@@ -1127,7 +1151,16 @@ function HomeInner() {
               <Link href="/stock-problems" className="font-medium underline">
                 See the details
               </Link>
-              . Create a removal order, or check reimbursement, in Seller Central.
+              {" · "}
+              <a
+                href={sellerCentralInventoryUrl(selectedMarketplaceId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium underline"
+              >
+                Open Seller Central
+              </a>
+              {" "}to create a removal order or check reimbursement.
             </p>
           </div>
         ) : null}
