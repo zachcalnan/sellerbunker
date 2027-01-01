@@ -160,6 +160,8 @@ function HomeInner() {
       reason?: string | null;
     }>;
   } | null>(null);
+  const [caseConfirmOpen, setCaseConfirmOpen] = useState(false);
+  const [caseConfirmChecked, setCaseConfirmChecked] = useState(false);
   const [orderRowsForRings, setOrderRowsForRings] = useState<RecentOrderRow[]>(
     [],
   );
@@ -1188,9 +1190,6 @@ function HomeInner() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-medium underline"
-                onClick={() => {
-                  void snoozeUnfulfillableBanner();
-                }}
               >
                 Seller Central
               </a>
@@ -1199,12 +1198,48 @@ function HomeInner() {
                 type="button"
                 className="font-medium underline"
                 onClick={() => {
-                  void snoozeUnfulfillableBanner();
+                  setCaseConfirmOpen(true);
+                  setCaseConfirmChecked(false);
                 }}
               >
                 Case opened
               </button>
             </span>
+            {caseConfirmOpen ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-red-800">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={caseConfirmChecked}
+                    onChange={(e) => setCaseConfirmChecked(e.target.checked)}
+                  />
+                  I have opened a case or sorted this
+                </label>
+                <button
+                  type="button"
+                  disabled={!caseConfirmChecked}
+                  className="rounded border border-red-400 px-1.5 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => {
+                    if (!caseConfirmChecked) return;
+                    void snoozeUnfulfillableBanner();
+                    setCaseConfirmOpen(false);
+                    setCaseConfirmChecked(false);
+                  }}
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    setCaseConfirmOpen(false);
+                    setCaseConfirmChecked(false);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
