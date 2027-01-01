@@ -38,6 +38,7 @@ import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
 import { parseUnfulfillableBreakdown } from '../stock-alerts/unfulfillable-reason.util';
 import { parseListingOfferState } from '../stock-alerts/listing-status.util';
 import { sanitizeSpApiErrorMessage } from '../stock-alerts/stock-alert-health.util';
+import { ordersQueryBeforeDate } from './orders-sync-window.util';
 import {
   UK_MARKETPLACE_ID,
   filterLedgerEventsForSku,
@@ -5708,11 +5709,9 @@ export class AmazonService {
       },
     });
 
-    // Amazon requires CreatedBefore ≤ now−2min. Hot sync uses ~2m so a recorded sale
-    // can notify within a couple of minutes instead of waiting out a 5-minute lag.
-    const nowSafe = new Date(
-      Date.now() - (hotSync ? 125 * 1000 : 5 * 60 * 1000),
-    );
+    // Amazon requires CreatedBefore ≤ now−2min. Hot sync uses 3 minutes so clock skew
+    // cannot trip InvalidInput; a 125s lag was rejected on live getOrders calls.
+    const nowSafe = ordersQueryBeforeDate(Date.now(), hotSync);
     const maxDaysAllowed = await this.orderSyncMaxDaysForUser(userId);
     const requested = hotSync
       ? AmazonService.SYNC_ORDERS_HOT_DAYS
@@ -7337,8 +7336,10 @@ export class AmazonService {
       // non-fatal
     }
 
-    // Update sync cursor only when doing a full sync. When maxOrders is set (initial sync), do NOT advance the cursor so post-initial-sync can run a full 30-day fetch.
-    if (maxOrders == null) {
+    // Full sync always advances the cursor. Hot sync also records a successful pull so
+    // the 6-hour health banner tracks live ingest. Initial sync with maxOrders still
+    // leaves the cursor alone so the 30-day backfill can run.
+    if (maxOrders == null || hotSync) {
       await this.prisma.sellerAccount.update({
         where: {
           userId_marketplace: {
