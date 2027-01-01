@@ -276,7 +276,17 @@ export default function OrdersPage() {
               </div>
               <div>
                 <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--muted-foreground)]">Profit</span>
-                <div className="text-sm font-semibold tabular-nums text-[var(--foreground)]">{formatCurrency(periodSummary.totalProfit)}</div>
+                <div
+                  className={`text-sm font-semibold tabular-nums ${
+                    periodSummary.totalProfit > 0
+                      ? "text-green-600"
+                      : periodSummary.totalProfit < 0
+                        ? "text-red-600"
+                        : "text-[var(--foreground)]"
+                  }`}
+                >
+                  {formatCurrency(periodSummary.totalProfit)}
+                </div>
               </div>
             </div>
           </div>
@@ -359,7 +369,15 @@ export default function OrdersPage() {
                               </div>
                               <div>
                                 <span className="text-[var(--muted-foreground)]">Profit </span>
-                                <span className="font-semibold tabular-nums text-[var(--foreground)]">
+                                <span
+                                  className={`font-semibold tabular-nums ${
+                                    r.profit != null && r.profit > 0
+                                      ? "text-green-600"
+                                      : r.profit != null && r.profit < 0
+                                        ? "text-red-600"
+                                        : "text-[var(--foreground)]"
+                                  }`}
+                                >
                                   {r.profit != null ? formatCurrency(r.profit) : "—"}
                                 </span>
                               </div>
@@ -495,7 +513,15 @@ export default function OrdersPage() {
                           ) : null}
                         </div>
                       </div>
-                      <div className="text-center text-[var(--foreground)] tabular-nums">
+                      <div
+                        className={`text-center tabular-nums ${
+                          r.profit != null && r.profit > 0
+                            ? "font-semibold text-green-600"
+                            : r.profit != null && r.profit < 0
+                              ? "font-semibold text-red-600"
+                              : "text-[var(--foreground)]"
+                        }`}
+                      >
                         {r.profit != null ? formatCurrency(r.profit) : "—"}
                       </div>
                       <div className="text-center text-[var(--foreground)] tabular-nums">
