@@ -44,6 +44,12 @@ type InventoryRow = {
     fcProcessingQty?: number;
     customerOrdersQty?: number;
     transshipmentQty?: number;
+    warehouseDamagedQty?: number;
+    expiredQty?: number;
+    customerDamagedQty?: number;
+    carrierDamagedQty?: number;
+    defectiveQty?: number;
+    distributorDamagedQty?: number;
     updatedAt: string | null;
   }>;
 };
@@ -795,6 +801,21 @@ function InventoryDetailModal({
                 >
                   {refreshing ? "Refreshing…" : "Refresh from Amazon"}
                 </button>
+              </div>
+            ) : null}
+            {mpSlice && (mpSlice.unfulfillableQty ?? 0) > 0 ? (
+              <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-[var(--foreground)]">
+                <p className="font-medium">
+                  Unfulfillable {num(mpSlice.unfulfillableQty ?? 0)}
+                </p>
+                <p className="mt-1 text-[var(--muted-foreground)]">
+                  Customer damaged {num(mpSlice.customerDamagedQty ?? 0)}
+                  {" · "}Warehouse damaged {num(mpSlice.warehouseDamagedQty ?? 0)}
+                  {" · "}Carrier damaged {num(mpSlice.carrierDamagedQty ?? 0)}
+                  {" · "}Distributor damaged {num(mpSlice.distributorDamagedQty ?? 0)}
+                  {" · "}Defective {num(mpSlice.defectiveQty ?? 0)}
+                  {" · "}Expired {num(mpSlice.expiredQty ?? 0)}
+                </p>
               </div>
             ) : null}
             {mpSlice &&

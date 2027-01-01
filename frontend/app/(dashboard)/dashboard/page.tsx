@@ -2929,6 +2929,10 @@ type InventorySummaryRow = {
     inboundReceivingQty?: number;
     warehouseDamagedQty?: number;
     expiredQty?: number;
+    customerDamagedQty?: number;
+    carrierDamagedQty?: number;
+    defectiveQty?: number;
+    distributorDamagedQty?: number;
   }>;
 };
 
@@ -3064,6 +3068,10 @@ function InventorySummary({
   let expiredValue = 0;
   let expiredCost = 0;
   let expiredFees = 0;
+  let customerDamaged = 0;
+  let carrierDamaged = 0;
+  let defective = 0;
+  let distributorDamaged = 0;
 
   rows.forEach((r) => {
     const p = price(r);
@@ -3097,6 +3105,10 @@ function InventorySummary({
       const ir = n(m.inboundReceivingQty);
       const wd = n(m.warehouseDamagedQty);
       const ex = n(m.expiredQty);
+      const cd = n(m.customerDamagedQty);
+      const cad = n(m.carrierDamagedQty);
+      const def = n(m.defectiveQty);
+      const dd = n(m.distributorDamagedQty);
 
       researching += rq;
       researchingValue += p * rq;
@@ -3142,6 +3154,10 @@ function InventorySummary({
       expiredValue += p * ex;
       expiredCost += c * ex;
       expiredFees += fee * ex;
+      customerDamaged += cd;
+      carrierDamaged += cad;
+      defective += def;
+      distributorDamaged += dd;
     });
   });
 
@@ -3154,7 +3170,7 @@ function InventorySummary({
   const totalRoiPct = totalCost > 0 ? (totalProfit / totalCost) * 100 : null;
 
   // Granular statuses from FBA API (details=true): profit subtracts COGS + estimated Amazon selling fees.
-  type StatusRow = { label: string; value: number; stockValue: number; unitCost: number; profit: number; roiPct: number | null };
+  type StatusRow = { label: string; value: number; stockValue: number; unitCost: number; profit: number; roiPct: number | null; detail?: string | null };
   const toStatusRow = (label: string, value: number, stockValue: number, unitCost: number, feeCost: number): StatusRow => ({
     label,
     value,
@@ -3174,7 +3190,22 @@ function InventorySummary({
     toStatusRow("Inbound Receiving", inboundReceiving, inboundReceivingValue, inboundReceivingCost, inboundReceivingFees),
     toStatusRow("Inbound", inbound, inboundValue, inboundCost, inboundFees),
     toStatusRow("Researching", researching, researchingValue, researchingCost, researchingFees),
-    toStatusRow("Unfulfillable", unfulfillable, unfulfillableValue, unfulfillableCost, unfulfillableFees),
+    {
+      ...toStatusRow("Unfulfillable", unfulfillable, unfulfillableValue, unfulfillableCost, unfulfillableFees),
+      detail:
+        unfulfillable > 0
+          ? [
+              customerDamaged ? `customer damaged ${customerDamaged}` : null,
+              warehouseDamaged ? `warehouse damaged ${warehouseDamaged}` : null,
+              carrierDamaged ? `carrier damaged ${carrierDamaged}` : null,
+              distributorDamaged ? `distributor damaged ${distributorDamaged}` : null,
+              defective ? `defective ${defective}` : null,
+              expired ? `expired ${expired}` : null,
+            ]
+              .filter(Boolean)
+              .join(", ") || null
+          : null,
+    },
     toStatusRow("Warehouse Damaged", warehouseDamaged, warehouseDamagedValue, warehouseDamagedCost, warehouseDamagedFees),
     toStatusRow("Expired", expired, expiredValue, expiredCost, expiredFees),
     toStatusRow(
@@ -3227,9 +3258,16 @@ function InventorySummary({
                 <td className="py-0.5 px-1 text-center tabular-nums text-[var(--foreground)]">{formatCurrency(totalProfit, currency, 2)}</td>
                 <td className="py-0.5 pl-1 text-center tabular-nums text-[var(--foreground)]">{totalRoiPct != null ? `${totalRoiPct.toFixed(1)}%` : "—"}</td>
               </tr>
-              {statuses.map(({ label, value, stockValue, unitCost, profit, roiPct }) => (
+              {statuses.map(({ label, value, stockValue, unitCost, profit, roiPct, detail }) => (
                 <tr key={label} className="border-b border-[var(--surface-border)] last:border-b-0">
-                  <td className="py-0.5 pr-1 text-[var(--muted-foreground)]">{label}</td>
+                  <td className="py-0.5 pr-1 text-[var(--muted-foreground)]">
+                    {label}
+                    {detail ? (
+                      <div className="text-[8px] font-normal normal-case tracking-normal text-[var(--muted-foreground)]">
+                        {detail}
+                      </div>
+                    ) : null}
+                  </td>
                   <td className="py-0.5 px-0.5 text-center font-medium tabular-nums text-[var(--foreground)]">{value.toLocaleString()}</td>
                   <td className="py-0.5 px-1 text-center tabular-nums text-[var(--foreground)]">{formatCurrency(unitCost, currency, 2)}</td>
                   <td className="py-0.5 px-1 text-center tabular-nums text-[var(--foreground)]">{formatCurrency(stockValue, currency, 2)}</td>

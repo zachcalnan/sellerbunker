@@ -37,6 +37,13 @@ import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
 import { parseUnfulfillableBreakdown } from '../stock-alerts/unfulfillable-reason.util';
 import { parseListingOfferState } from '../stock-alerts/listing-status.util';
+import { sanitizeSpApiErrorMessage } from '../stock-alerts/stock-alert-health.util';
+import {
+  UK_MARKETPLACE_ID,
+  filterLedgerEventsForSku,
+  parseInventorySummaryDetail,
+  parseLedgerDetailReport,
+} from './unfulfillable-detail.util';
 import { RedisService } from '../redis/redis.service';
 import type { IngestSupplierOrderDto } from './dto/ingest-supplier-order.dto';
 import { UsersService } from '../users/users.service';
@@ -12258,6 +12265,10 @@ export class AmazonService {
             inboundReceivingQty: true,
             warehouseDamagedQty: true,
             expiredQty: true,
+            customerDamagedQty: true,
+            carrierDamagedQty: true,
+            defectiveQty: true,
+            distributorDamagedQty: true,
             updatedAt: true,
           },
           orderBy: [{ marketplaceId: 'asc' }],
@@ -12533,6 +12544,10 @@ export class AmazonService {
         inboundReceivingQty: Number(m.inboundReceivingQty ?? 0),
         warehouseDamagedQty: Number(m.warehouseDamagedQty ?? 0),
         expiredQty: Number(m.expiredQty ?? 0),
+        customerDamagedQty: Number(m.customerDamagedQty ?? 0),
+        carrierDamagedQty: Number(m.carrierDamagedQty ?? 0),
+        defectiveQty: Number(m.defectiveQty ?? 0),
+        distributorDamagedQty: Number(m.distributorDamagedQty ?? 0),
         updatedAt: m.updatedAt ?? null,
       })) ?? [],
     };
@@ -21031,5 +21046,152 @@ try {
     }));
 
     return { rows, total: rows.length };
+  }
+
+  /**
+   * Read-only unfulfillable diagnosis for one org SKU.
+   * Calls FBA Inventory summaries and requests a ledger report; does not write inventory or listings.
+   */
+  async getUnfulfillableDetailForOrg(orgId: string, skuRaw: string) {
+    const sku = String(skuRaw ?? '').trim();
+    if (!sku) {
+      throw new BadRequestException('sku is required');
+    }
+    const userIds = await this.getOrgAmazonAggregateUserIds(orgId);
+    const product = await this.prisma.product.findFirst({
+      where: { userId: { in: userIds.length ? userIds : ['__none__'] }, sku },
+      select: { sku: true, asin: true, title: true },
+    });
+    if (!product) {
+      throw new NotFoundException('SKU not found in this organisation');
+    }
+
+    const credentials = await this.getAmazonCredentialsForOrg(orgId);
+    const marketplaceId = UK_MARKETPLACE_ID;
+    let inventorySummary: unknown = null;
+    try {
+      const res = (await this.spApiClient.getFbaInventorySummaries(credentials, {
+        marketplaceId,
+        details: true,
+        sellerSku: sku,
+      })) as { payload?: { inventorySummaries?: unknown[] }; inventorySummaries?: unknown[] };
+      const summaries =
+        res?.payload?.inventorySummaries ?? res?.inventorySummaries ?? [];
+      inventorySummary =
+        summaries.find((row) => {
+          const parsed = parseInventorySummaryDetail(row);
+          return (parsed.sku ?? '').trim() === sku;
+        }) ??
+        summaries[0] ??
+        null;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new BadRequestException(sanitizeSpApiErrorMessage(msg));
+    }
+
+    const parsedInventory = parseInventorySummaryDetail(inventorySummary);
+    let ledgerEvents: ReturnType<typeof parseLedgerDetailReport> = [];
+    let ledgerError: string | null = null;
+    try {
+      const end = new Date();
+      const start = new Date(end.getTime() - 90 * 24 * 60 * 60 * 1000);
+      const created = (await this.spApiClient.createReport(credentials, {
+        reportType: 'GET_LEDGER_DETAIL_VIEW_DATA',
+        dataStartTime: start.toISOString(),
+        dataEndTime: end.toISOString(),
+        marketplaceIds: [marketplaceId],
+      })) as { reportId?: string };
+      const reportId = created?.reportId;
+      if (!reportId) throw new Error('Amazon did not return a ledger report id.');
+      let documentId: string | null = null;
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const report = (await this.spApiClient.getReport(credentials, reportId)) as {
+          processingStatus?: string;
+          reportDocumentId?: string;
+        };
+        const status = report?.processingStatus ?? '';
+        if (status === 'DONE') {
+          documentId = report.reportDocumentId ?? null;
+          break;
+        }
+        if (status === 'CANCELLED' || status === 'FATAL') {
+          throw new Error(`Amazon ledger report ${status}.`);
+        }
+      }
+      if (!documentId) throw new Error('Amazon ledger report timed out.');
+      const doc = (await this.spApiClient.getReportDocument(credentials, documentId)) as {
+        url?: string;
+        compressionAlgorithm?: string | null;
+      };
+      if (!doc?.url) throw new Error('Amazon ledger report had no download url.');
+      const text = await this.spApiClient.downloadReportText(doc.url, doc.compressionAlgorithm);
+      ledgerEvents = filterLedgerEventsForSku(
+        parseLedgerDetailReport(text),
+        sku,
+        product.asin,
+      );
+    } catch (e) {
+      ledgerError = sanitizeSpApiErrorMessage(e instanceof Error ? e.message : String(e));
+    }
+
+    const shipmentUserIds = await this.getOrgAmazonShipmentReadUserIds(orgId);
+    const shipmentLines = shipmentUserIds.length
+      ? await this.prisma.shipmentItemLine.findMany({
+          where: {
+            sellerSku: sku,
+            shipment: { userId: { in: shipmentUserIds } },
+          },
+          select: {
+            sellerSku: true,
+            asin: true,
+            quantityShipped: true,
+            quantityReceived: true,
+            quantityDamaged: true,
+            quantityDisposed: true,
+            shipment: {
+              select: {
+                shipmentId: true,
+                shipmentStatus: true,
+                shipmentName: true,
+              },
+            },
+          },
+        })
+      : [];
+
+    return {
+      readOnly: true,
+      sku: product.sku,
+      asin: product.asin ?? parsedInventory.asin,
+      title: product.title,
+      marketplaceId,
+      inventory: {
+        unfulfillableQuantity: parsedInventory.unfulfillableQuantity,
+        reservedQuantity: parsedInventory.reservedQuantity,
+        researchingQuantity: parsedInventory.researchingQuantity,
+      },
+      ledgerEvents: ledgerEvents.map((event) => ({
+        date: event.date,
+        eventType: event.eventType,
+        referenceId: event.referenceId,
+        quantity: event.quantity,
+        disposition: event.disposition,
+        reason: event.reason,
+        fulfillmentCenter: event.fulfillmentCenter,
+      })),
+      ledgerError,
+      inboundShipments: shipmentLines.map((line) => ({
+        shipmentId: line.shipment.shipmentId,
+        shipmentStatus: line.shipment.shipmentStatus,
+        shipmentName: line.shipment.shipmentName,
+        sku: line.sellerSku,
+        asin: line.asin,
+        quantityShipped: line.quantityShipped,
+        quantityReceived: line.quantityReceived,
+        quantityDamaged: line.quantityDamaged,
+        quantityDisposed: line.quantityDisposed,
+      })),
+    };
   }
 }

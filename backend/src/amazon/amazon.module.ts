@@ -1,6 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AmazonController } from './amazon.controller';
+import { AmazonUnfulfillableApiKeyController } from './amazon-unfulfillable-api-key.controller';
 import { AmazonService } from './amazon.service';
 import { AmazonSpApiClient } from './sp-api.client';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -45,7 +46,7 @@ import { StockAlertsModule } from '../stock-alerts/stock-alerts.module';
       { name: 'amazon-orders-hot' },
     ),
   ],
-  controllers: [AmazonController],
+  controllers: [AmazonController, AmazonUnfulfillableApiKeyController],
   providers: [
     AmazonService,
     AmazonSpApiClient,
