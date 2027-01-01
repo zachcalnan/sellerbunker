@@ -1213,23 +1213,10 @@ export default function ShipmentsPage() {
 
                 {/* Desktop table — real columns so every row shares the same edges */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full table-fixed border-collapse text-sm">
-                    <colgroup>
-                      <col className="w-[3%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[14%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[10%]" />
-                      <col className="w-[10%]" />
-                      <col className="w-[6%]" />
-                      <col className="w-[7%]" />
-                      <col className="w-[9%]" />
-                      <col className="w-[8%]" />
-                      <col className="w-[7%]" />
-                    </colgroup>
+                  <table className="w-max min-w-full border-collapse text-sm">
                     <thead>
                       <tr className="border-b border-[var(--surface-border)] text-left text-[11px] font-medium uppercase tracking-wide text-[var(--muted-foreground)]">
-                        <th className="px-2 py-2.5" aria-hidden />
+                        <th className="w-8 px-2 py-2.5" aria-hidden />
                         <th className="whitespace-nowrap px-2 py-2.5 font-medium">Items</th>
                         <th className="whitespace-nowrap px-2 py-2.5 font-medium">Shipment</th>
                         <th className="whitespace-nowrap px-2 py-2.5 font-medium">Status</th>
@@ -1277,26 +1264,26 @@ export default function ShipmentsPage() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                                 </svg>
                               </td>
-                              <td className="max-w-0 overflow-hidden px-2 py-2.5">
+                              <td className="overflow-hidden px-2 py-2.5">
                                 <ShipmentItemThumbnails items={r.items ?? []} max={4} />
                               </td>
-                              <td className="max-w-0 px-2 py-2.5">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <div className="min-w-0 truncate font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
-                                    {r.shipmentId}
-                                  </div>
+                              <td className="px-2 py-2.5">
+                                <div className="whitespace-nowrap font-mono text-[13px] text-[var(--foreground)]" title={r.shipmentId}>
+                                  {r.shipmentId}
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-1">
                                   <ClaimEmblem
                                     row={r}
                                     marketplaceId={selectedMarketplaceId}
                                     onCopied={setNotice}
                                   />
                                   <ReimbursedEmblem row={r} />
-                                </div>
-                                <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                                  {r.destinationFulfillmentCenterId ?? "—"}
+                                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                                    {r.destinationFulfillmentCenterId ?? "—"}
+                                  </span>
                                 </div>
                               </td>
-                              <td className="px-2 py-2.5">
+                              <td className="whitespace-nowrap px-2 py-2.5">
                                 <ShipmentStatus row={r} />
                               </td>
                               <td
@@ -1317,20 +1304,20 @@ export default function ShipmentsPage() {
                               >
                                 {r.checkedInDate != null ? formatDate(r.checkedInDate) : "—"}
                               </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
+                              <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
                                 {r.checkInDurationDays != null ? r.checkInDurationDays : "—"}
                               </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
+                              <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
                                 {r.unitsSent}
                               </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
+                              <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-[var(--foreground)]">
                                 {r.unitsReceived}
                               </td>
-                              <td className={`px-2 py-2.5 text-right font-medium tabular-nums ${availableTone(r.unitsAvailable ?? 0, r.unitsSent)}`}>
+                              <td className={`whitespace-nowrap px-2 py-2.5 text-right font-medium tabular-nums ${availableTone(r.unitsAvailable ?? 0, r.unitsSent)}`}>
                                 {r.unitsAvailable ?? 0}
                               </td>
                               <td
-                                className={`px-2 py-2.5 text-right tabular-nums ${
+                                className={`whitespace-nowrap px-2 py-2.5 text-right tabular-nums ${
                                   r.unitsMissing > 0
                                     ? "font-medium text-rose-600 dark:text-rose-400"
                                     : "text-[var(--muted-foreground)]"
