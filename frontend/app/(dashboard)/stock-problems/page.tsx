@@ -87,11 +87,9 @@ export default function StockProblemsPage() {
           </div>
         ) : null}
 
-        <section className="rounded-xl border border-[var(--surface-border)] p-4">
-          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wider">Unfulfillable</h2>
-          {(data?.unfulfillable?.length ?? 0) === 0 ? (
-            <p className="text-sm text-[var(--muted-foreground)]">No unfulfillable SKUs.</p>
-          ) : (
+        {(data?.unfulfillable?.length ?? 0) > 0 ? (
+          <section className="rounded-xl border border-[var(--surface-border)] p-4">
+            <h2 className="mb-2 text-sm font-semibold uppercase tracking-wider">Unfulfillable</h2>
             <ul className="space-y-2 text-sm">
               {data!.unfulfillable!.map((row) => (
                 <li key={`${row.sku}-${row.marketplaceId}`} className="flex items-center gap-3">
@@ -120,41 +118,38 @@ export default function StockProblemsPage() {
                 </li>
               ))}
             </ul>
-          )}
-        </section>
+          </section>
+        ) : null}
 
         <ProblemList
           title="Researching"
-          empty="No researching units."
           rows={(data?.researching ?? []).map(
             (r) => `${r.title || r.sku} (${r.sku}) ${r.marketplaceId}: ${r.researchingQty}`,
           )}
         />
         <ProblemList
           title="Inbound"
-          empty="No late or short inbound lines."
-          rows={(data?.inbound ?? []).map(
-            (r) =>
-              `${r.shipmentId} ${r.sku}: shipped ${r.shipped}, received ${r.received}${
-                r.unsellable ? `, unsellable ${r.unsellable}` : ""
-              } (${r.status}${r.late ? ", late" : ""})`,
-          )}
+          rows={(data?.inbound ?? [])
+            .filter((r) => r.received < r.shipped || r.unsellable > 0)
+            .map(
+              (r) =>
+                `${r.shipmentId} ${r.sku}: shipped ${r.shipped}, received ${r.received}${
+                  r.unsellable ? `, unsellable ${r.unsellable}` : ""
+                } (${r.status}${r.late ? ", late" : ""})`,
+            )}
         />
         <ProblemList
           title="Stranded or suppressed"
-          empty="No stranded listings with fulfillable stock."
           rows={(data?.stranded ?? []).map(
             (r) => `${r.title || r.sku} (${r.sku}) ${r.marketplaceId}: ${r.fulfillableQty} fulfillable, ${r.listingStatus ?? "no offer"}`,
           )}
         />
         <ProblemList
           title="Unsellable returns"
-          empty="No unsellable customer returns."
           rows={(data?.returns ?? []).map((r) => `${r.sku}: ${r.quantity} × ${r.disposition}`)}
         />
         <ProblemList
           title="Expiring / expired"
-          empty="No expiring or expired stock."
           rows={[
             ...(data?.expiring ?? []).map(
               (r) => `${r.sku}: ${r.availableQty} unit(s) expire ${r.expirationDate?.slice(0, 10) ?? ""}`,
@@ -164,36 +159,43 @@ export default function StockProblemsPage() {
         />
         <ProblemList
           title="Lost or damaged"
-          empty="No researching or warehouse-damaged units."
           rows={(data?.lostDamaged ?? []).map(
             (r) => `${r.title || r.sku} (${r.sku}) ${r.marketplaceId}: ${r.qty}`,
           )}
         />
         <ProblemList
           title="Aged inventory"
-          empty="No aged inventory near the surcharge window."
           rows={(data?.aged ?? []).map(
             (r) => `${r.sku}: ${r.approachingQty} approaching 181 days, ${r.agedQty} already aged`,
           )}
         />
+        {data &&
+        (data.unfulfillable?.length ?? 0) === 0 &&
+        (data.researching?.length ?? 0) === 0 &&
+        (data.inbound ?? []).filter((r) => r.received < r.shipped || r.unsellable > 0).length === 0 &&
+        (data.stranded?.length ?? 0) === 0 &&
+        (data.returns?.length ?? 0) === 0 &&
+        (data.expiring?.length ?? 0) === 0 &&
+        (data.expired?.length ?? 0) === 0 &&
+        (data.lostDamaged?.length ?? 0) === 0 &&
+        (data.aged?.length ?? 0) === 0 ? (
+          <p className="text-sm text-[var(--muted-foreground)]">No stock problems right now.</p>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function ProblemList({ title, empty, rows }: { title: string; empty: string; rows: string[] }) {
+function ProblemList({ title, rows }: { title: string; rows: string[] }) {
+  if (rows.length === 0) return null;
   return (
     <section className="rounded-xl border border-[var(--surface-border)] p-4">
       <h2 className="mb-2 text-sm font-semibold uppercase tracking-wider">{title}</h2>
-      {rows.length === 0 ? (
-        <p className="text-sm text-[var(--muted-foreground)]">{empty}</p>
-      ) : (
-        <ul className="space-y-2 text-sm">
-          {rows.map((row) => (
-            <li key={row}>{row}</li>
-          ))}
-        </ul>
-      )}
+      <ul className="space-y-2 text-sm">
+        {rows.map((row) => (
+          <li key={row}>{row}</li>
+        ))}
+      </ul>
     </section>
   );
 }

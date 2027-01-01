@@ -64,6 +64,25 @@ describe('listInboundProblems', () => {
     ).toBe(1);
   });
 
+  it('does not list a late receiving shipment whose units were all received', () => {
+    expect(
+      listInboundProblems(
+        [
+          {
+            shipmentId: 'FBA15N210CV6',
+            shipmentStatus: 'RECEIVING',
+            deliveryDate: '2026-12-12T23:59:00Z',
+            itemLines: [
+              { sellerSku: 'N9-46CZ-2Z3N', quantityShipped: 40, quantityReceived: 40 },
+              { sellerSku: '2X-3FLE-04T0', quantityShipped: 1, quantityReceived: 1 },
+            ],
+          },
+        ],
+        NOW,
+      ),
+    ).toEqual([]);
+  });
+
   it('does not count an open shipment that is not yet overdue', () => {
     expect(
       countInboundProblems(
