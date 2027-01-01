@@ -3,6 +3,7 @@ import {
   calendarDaysBetween,
   firstDateAllShipmentUnitsAvailable,
   unitsReachedAvailable,
+  unitsWaitingToBecomeAvailable,
 } from './shipment-available.util';
 
 describe('unitsReachedAvailable', () => {
@@ -161,5 +162,64 @@ describe('firstDateAllShipmentUnitsAvailable', () => {
         today: new Date('2026-12-20T12:00:00.000Z'),
       }),
     ).toBeNull();
+  });
+});
+
+describe('unitsWaitingToBecomeAvailable', () => {
+  it('ignores closed shipments even when availability was never credited', () => {
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'CLOSED',
+        sent: 10,
+        received: 10,
+        reachedAvailable: 0,
+      }),
+    ).toBe(0);
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'AVAILABLE',
+        sent: 10,
+        received: 10,
+        reachedAvailable: 0,
+      }),
+    ).toBe(0);
+  });
+
+  it('counts only received units that are not sellable yet on an open shipment', () => {
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'CHECKED_IN',
+        sent: 33,
+        received: 33,
+        reachedAvailable: 0,
+      }),
+    ).toBe(33);
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'RECEIVING',
+        sent: 10,
+        received: 7,
+        reachedAvailable: 2,
+      }),
+    ).toBe(5);
+  });
+
+  it('does not count units still in transit or already available', () => {
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'IN_TRANSIT',
+        sent: 2,
+        received: 0,
+        reachedAvailable: 0,
+      }),
+    ).toBe(0);
+    expect(
+      unitsWaitingToBecomeAvailable({
+        status: 'RECEIVING',
+        sent: 56,
+        received: 56,
+        reachedAvailable: 56,
+      }),
+    ).toBe(0);
   });
 });
