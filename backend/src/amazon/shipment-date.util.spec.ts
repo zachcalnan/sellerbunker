@@ -6,6 +6,7 @@ import {
   resolveShipmentCheckedIn,
   sameCalendarDay,
   deliveryDateForDisplay,
+  resolveShipmentJourneyDates,
 } from './shipment-date.util';
 
 describe('parseDateFromShipmentName', () => {
@@ -136,5 +137,41 @@ describe('deliveryDateForDisplay', () => {
         new Date('2026-12-03T13:21:58.000Z'),
       ),
     ).toBeNull();
+  });
+});
+
+describe('resolveShipmentJourneyDates', () => {
+  it('fills in-transit and delivered dates before checked-in when Amazon skipped those scans', () => {
+    const journey = resolveShipmentJourneyDates({
+      lifecycleCode: 'RECEIVING',
+      pickupDate: new Date('2026-12-15T00:00:00.000Z'),
+      deliveryDate: null,
+      checkedInDate: new Date('2026-12-16T13:09:47.000Z'),
+      receivedDate: null,
+      lastUpdatedDate: new Date('2026-12-16T13:09:47.000Z'),
+      damageClosedDate: null,
+    });
+    expect(journey.inTransitDate?.toISOString()).toBe('2026-12-15T00:00:00.000Z');
+    expect(journey.deliveryDate?.toISOString()).toBe('2026-12-16T13:09:47.000Z');
+    expect(journey.checkedInDate?.toISOString()).toBe('2026-12-16T13:09:47.000Z');
+    expect(journey.receivedDate?.toISOString()).toBe('2026-12-16T13:09:47.000Z');
+    expect(journey.closedDate).toBeNull();
+  });
+
+  it('does not date delivered or later stages while the shipment is still in transit', () => {
+    const journey = resolveShipmentJourneyDates({
+      lifecycleCode: 'IN_TRANSIT',
+      pickupDate: new Date('2026-12-15T00:00:00.000Z'),
+      deliveryDate: new Date('2026-12-19T23:59:00.000Z'),
+      checkedInDate: null,
+      receivedDate: null,
+      lastUpdatedDate: new Date('2026-12-15T12:00:00.000Z'),
+      damageClosedDate: null,
+    });
+    expect(journey.inTransitDate?.toISOString()).toBe('2026-12-15T00:00:00.000Z');
+    expect(journey.deliveryDate).toBeNull();
+    expect(journey.checkedInDate).toBeNull();
+    expect(journey.receivedDate).toBeNull();
+    expect(journey.closedDate).toBeNull();
   });
 });

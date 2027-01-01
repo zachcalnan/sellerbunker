@@ -344,3 +344,67 @@ export function resolveShipmentCheckedIn(input: {
     receivedDate,
   };
 }
+
+const JOURNEY_RANK: Record<string, number> = {
+  WORKING: 0,
+  READY_TO_SHIP: 1,
+  SHIPPED: 2,
+  IN_TRANSIT: 3,
+  DELIVERED: 4,
+  CHECKED_IN: 5,
+  RECEIVING: 6,
+  CLOSED: 7,
+  AVAILABLE: 8,
+};
+
+/**
+ * Journey dates only appear once that stage is reached, and a later stage
+ * cannot carry a date while an earlier reached stage is still blank.
+ * Amazon often skips publishing in-transit and delivery scans, so later
+ * confirmed FC dates fill those earlier stages.
+ */
+export function resolveShipmentJourneyDates(input: {
+  lifecycleCode: string | null | undefined;
+  pickupDate: Date | null;
+  deliveryDate: Date | null;
+  checkedInDate: Date | null;
+  receivedDate: Date | null;
+  lastUpdatedDate: Date | null;
+  damageClosedDate: Date | null;
+}): {
+  inTransitDate: Date | null;
+  deliveryDate: Date | null;
+  checkedInDate: Date | null;
+  receivedDate: Date | null;
+  closedDate: Date | null;
+} {
+  const code = String(input.lifecycleCode ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '_');
+  const rank = JOURNEY_RANK[code] ?? -1;
+  const fcDate = input.checkedInDate ?? (rank >= 5 ? input.lastUpdatedDate : null);
+
+  const inTransitDate = rank >= 3 ? input.pickupDate : null;
+  let deliveryDate = rank >= 4 ? (input.deliveryDate ?? fcDate) : null;
+  if (
+    deliveryDate &&
+    fcDate &&
+    deliveryDate.getTime() > fcDate.getTime()
+  ) {
+    deliveryDate = fcDate;
+  }
+  const checkedInDate = rank >= 5 ? (input.checkedInDate ?? fcDate) : null;
+  const receivedDate =
+    rank >= 6 ? (input.receivedDate ?? checkedInDate ?? fcDate) : null;
+  const closedDate =
+    rank >= 7 ? (input.damageClosedDate ?? input.lastUpdatedDate) : null;
+
+  return {
+    inTransitDate,
+    deliveryDate,
+    checkedInDate,
+    receivedDate,
+    closedDate,
+  };
+}

@@ -103,6 +103,7 @@ import {
   FBA_CHECKED_IN_STATUSES,
   parseDateFromShipmentName,
   resolveShipmentCheckedIn,
+  resolveShipmentJourneyDates,
   sameCalendarDay,
   deliveryDateForDisplay,
 } from './shipment-date.util';
@@ -13660,6 +13661,23 @@ export class AmazonService {
       shipmentStatus: s.shipmentStatus,
       unitsReceived: s.unitsReceived,
     });
+    const journey = resolveShipmentJourneyDates({
+      lifecycleCode: lifecycle.code,
+      pickupDate: s.pickupDate,
+      deliveryDate: ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
+        lifecycle.code,
+      )
+        ? displayDelivery
+        : null,
+      checkedInDate: ['CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
+        ? checkedInDateReal
+        : null,
+      receivedDate: ['RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
+        ? receivedDate
+        : null,
+      lastUpdatedDate: s.lastUpdatedDate,
+      damageClosedDate: s.damageClosedDate,
+    });
 
     return {
       id: s.id,
@@ -13688,27 +13706,21 @@ export class AmazonService {
       unitsMissing: s.unitsMissing,
       pickupDate: s.pickupDate?.toISOString() ?? null,
       transportStatus: s.transportStatus ?? null,
-      deliveryDate: ['DELIVERED', 'CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
-        lifecycle.code,
-      )
-        ? (displayDelivery?.toISOString() ?? null)
-        : null,
+      inTransitDate: journey.inTransitDate?.toISOString() ?? null,
+      deliveryDate: journey.deliveryDate?.toISOString() ?? null,
       damageClosedDate: s.damageClosedDate?.toISOString() ?? null,
       checkInDurationDays,
-      checkedInDate: ['CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
-        ? (checkedInDateReal?.toISOString() ?? null)
-        : null,
+      checkedInDate: journey.checkedInDate?.toISOString() ?? null,
       checkedInDateIsClosedDate: ['CHECKED_IN', 'RECEIVING', 'CLOSED', 'AVAILABLE'].includes(
         lifecycle.code,
       )
-        ? checkedInDateReal != null
+        ? journey.checkedInDate != null
           ? checkedInDateIsClosedDate
           : null
         : null,
       checkedInDateSource,
-      receivedDate: ['RECEIVING', 'CLOSED', 'AVAILABLE'].includes(lifecycle.code)
-        ? (receivedDate?.toISOString() ?? null)
-        : null,
+      receivedDate: journey.receivedDate?.toISOString() ?? null,
+      journeyClosedDate: journey.closedDate?.toISOString() ?? null,
       itemLineCount: s._count?.itemLines ?? 0,
     };
   }

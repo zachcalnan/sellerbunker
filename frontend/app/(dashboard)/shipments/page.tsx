@@ -51,6 +51,7 @@ type ShipmentRow = {
   unitsAvailable?: number;
   pickupDate: string | null;
   transportStatus: string | null;
+  inTransitDate?: string | null;
   deliveryDate: string | null;
   damageClosedDate: string | null;
   checkInDurationDays: number | null;
@@ -58,6 +59,7 @@ type ShipmentRow = {
   checkedInDateIsClosedDate: boolean | null;
   checkedInDateSource?: "check_in" | "closed" | "delivery" | "last_updated" | "inbound_plan" | null;
   receivedDate?: string | null;
+  journeyClosedDate?: string | null;
   itemLineCount?: number;
   items?: ShipmentItemLine[];
   reimbursementAmount?: number | null;
@@ -343,7 +345,7 @@ function ShipmentJourney({ row }: { row: ShipmentRow }) {
     {
       id: "transit",
       label: "In transit",
-      date: null,
+      date: row.inTransitDate ?? row.pickupDate,
       note: row.transportStatus,
       min: 3,
       text: "text-cyan-500 dark:text-cyan-300",
@@ -376,7 +378,9 @@ function ShipmentJourney({ row }: { row: ShipmentRow }) {
     {
       id: "closed",
       label: code === "AVAILABLE" ? "Available" : "Closed",
-      date: closed ? row.damageClosedDate ?? row.lastUpdatedDate : row.damageClosedDate,
+      date: closed
+        ? row.journeyClosedDate ?? row.damageClosedDate ?? row.lastUpdatedDate
+        : row.damageClosedDate,
       min: 7,
       text: "text-emerald-600 dark:text-emerald-300",
       dot: "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]",
@@ -393,10 +397,18 @@ function ShipmentJourney({ row }: { row: ShipmentRow }) {
         Send-in
       </p>
       <ol className="flex gap-2 overflow-x-auto pb-1">
-        {steps.map((step) => {
-          const reached = rank >= step.min;
+        {steps.map((step, index) => {
+          const priorReached = steps
+            .slice(0, index)
+            .every((prior) => rank >= prior.min);
+          const reached = priorReached && rank >= step.min;
           const current = step.id === currentId;
-          const when = reached && step.date ? formatDate(step.date) : step.note?.replaceAll("_", " ") || "—";
+          const showDate = reached && Boolean(step.date);
+          const when = showDate
+            ? formatDate(step.date)
+            : reached
+              ? step.note?.replaceAll("_", " ") || "—"
+              : "—";
           return (
             <li
               key={step.id}
