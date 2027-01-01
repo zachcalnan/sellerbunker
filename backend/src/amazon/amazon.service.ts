@@ -4101,17 +4101,28 @@ export class AmazonService {
       byFeeType: [] as Array<{ feeType: string; cost: number }>,
     };
 
-    const cacheKey = `shipment-carrier-costs:v1:${orgId}`;
-    try {
-      const cached = await this.redis.get(cacheKey);
-      if (cached) {
+    const cacheKey = `shipment-carrier-costs:v2:${orgId}`;
+    const readCache = async (): Promise<(typeof empty & { enabled?: boolean }) | null> => {
+      try {
+        const cached = await this.redis.get(cacheKey);
+        if (!cached) return null;
         const parsed = JSON.parse(cached) as typeof empty & { enabled?: boolean };
-        if (parsed && Array.isArray(parsed.months)) {
-          return { ...parsed, enabled: true, currency: 'GBP', source: 'amazon_finances_inbound_transport' };
+        if (parsed && Array.isArray(parsed.months) && parsed.months.length > 0) {
+          return {
+            ...parsed,
+            enabled: true,
+            currency: 'GBP',
+            source: 'amazon_finances_inbound_transport',
+          };
         }
+      } catch {
+        /* refresh */
       }
-    } catch {
-      /* refresh */
+      return null;
+    };
+    if (!opts?.scheduled) {
+      const cached = await readCache();
+      if (cached) return cached;
     }
 
     const amazonAggUserIds = await this.getOrgAmazonAggregateUserIds(orgId);
@@ -4137,6 +4148,7 @@ export class AmazonService {
       }> = [];
       const byFeeTypeAcc: Record<string, number> = {};
       const readAmt = (block: unknown) => this.readFinancesCurrencyAmount(block);
+      let failedMonths = 0;
 
       for (const target of targets) {
         let signed = 0;
@@ -4155,6 +4167,7 @@ export class AmazonService {
             byFeeTypeAcc[ft] = Math.round(((byFeeTypeAcc[ft] ?? 0) + amt) * 100) / 100;
           }
         } catch (e) {
+          failedMonths += 1;
           const msg = e instanceof Error ? e.message : String(e);
           this.logger.warn(
             `[getShipmentCarrierCosts] ${target.name} ${target.year} failed: ${msg}`,
@@ -4167,6 +4180,12 @@ export class AmazonService {
           eventCount,
         });
         await new Promise<void>((r) => setTimeout(r, 250));
+      }
+
+      if (failedMonths > 0) {
+        throw new Error(
+          `shipment-carrier-costs incomplete: ${failedMonths} month(s) failed`,
+        );
       }
 
       const totalLastThreeMonths =
@@ -4226,7 +4245,8 @@ export class AmazonService {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`[getShipmentCarrierCosts] giving up live refresh: ${msg}`);
-      return empty;
+      const cached = await readCache();
+      return cached ?? empty;
     }
 
     try {

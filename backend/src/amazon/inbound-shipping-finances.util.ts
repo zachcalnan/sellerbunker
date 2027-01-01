@@ -173,10 +173,13 @@ export function lastThreeCalendarMonths(
     startIso: string;
     endIso: string;
   }[] = [];
+  // Amazon requires PostedBefore to be more than two minutes before the request.
+  const latestPostedBeforeMs = now.getTime() - 3 * 60 * 1000;
   for (let back = 2; back >= 0; back -= 1) {
     const start = new Date(
       Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1, 0, 0, 0, 0),
     );
+    if (start.getTime() >= latestPostedBeforeMs) continue;
     const end = new Date(
       Date.UTC(
         now.getUTCFullYear(),
@@ -188,15 +191,14 @@ export function lastThreeCalendarMonths(
         0,
       ),
     );
-    // listFinancialEvents PostedBefore is exclusive-ish; use end-of-month window end − 1ms
-    // via next month start, then subtract 1s so the window is non-empty and ≤170d.
-    const postedBefore = new Date(Math.max(end.getTime() - 1000, start.getTime() + 60_000));
+    const postedBeforeMs = Math.min(end.getTime() - 1000, latestPostedBeforeMs);
+    if (postedBeforeMs <= start.getTime()) continue;
     out.push({
       year: start.getUTCFullYear(),
       month: start.getUTCMonth() + 1,
       name: MONTH_NAMES[start.getUTCMonth()],
       startIso: start.toISOString(),
-      endIso: postedBefore.toISOString(),
+      endIso: new Date(postedBeforeMs).toISOString(),
     });
   }
   return out;

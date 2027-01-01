@@ -98,5 +98,18 @@ describe('inbound-shipping-finances.util', () => {
       'December',
     ]);
     expect(months[0].startIso.startsWith('2026-10-01')).toBe(true);
+    expect(months[2].endIso < '2026-12-02T12:00:00.000Z').toBe(true);
+  });
+
+  it('does not ask Finances for a posted-before time in the future', () => {
+    const now = new Date('2027-01-01T15:00:00.000Z');
+    const months = lastThreeCalendarMonths(now);
+    expect(months.map((m) => m.name)).toEqual([
+      'November',
+      'December',
+      'January',
+    ]);
+    expect(months[1].endIso.startsWith('2026-12-31')).toBe(true);
+    expect(months[2].endIso <= '2027-01-01T14:57:00.000Z').toBe(true);
   });
 });
