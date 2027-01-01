@@ -150,6 +150,15 @@ function HomeInner() {
       unfulfillableQty?: number;
       reason?: string | null;
     }>;
+    unfulfillableBanner?: Array<{
+      sku: string;
+      asin?: string | null;
+      title?: string | null;
+      imageUrl?: string | null;
+      marketplaceId?: string;
+      unfulfillableQty?: number;
+      reason?: string | null;
+    }>;
   } | null>(null);
   const [orderRowsForRings, setOrderRowsForRings] = useState<RecentOrderRow[]>(
     [],
@@ -1023,6 +1032,31 @@ function HomeInner() {
       ]
     : [];
 
+  const unfulfillableBannerRows =
+    stockAlertSummary?.unfulfillableBanner ?? stockAlertSummary?.unfulfillable ?? [];
+
+  const snoozeUnfulfillableBanner = async () => {
+    try {
+      const token = await getToken({ template: "backend" });
+      if (!token) return;
+      const url = new URL(`${baseUrl}/api/stock-alerts/unfulfillable/snooze`);
+      if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+      const res = await fetch(url.toString(), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...getDevImpersonationHeaders(devImpersonate),
+        },
+      });
+      if (!res.ok) return;
+      setStockAlertSummary((prev) =>
+        prev ? { ...prev, unfulfillableBanner: [] } : prev,
+      );
+    } catch {
+      // Keep the banner if the snooze did not save.
+    }
+  };
+
   return (
     <div className={`min-h-screen ${backgroundClass} text-[var(--foreground)]`}>
       {showAmazonConnectThankYou && (
@@ -1109,10 +1143,10 @@ function HomeInner() {
               "Prices and orders aren't updating."}
           </div>
         ) : null}
-        {(stockAlertSummary?.unfulfillable?.length ?? 0) > 0 ? (
+        {unfulfillableBannerRows.length > 0 ? (
           <div className="rounded-lg border border-red-400 bg-red-50 px-3 py-2 text-xs text-red-900">
             <ul className="flex flex-col gap-1.5">
-              {stockAlertSummary!.unfulfillable!.map((row) => {
+              {unfulfillableBannerRows.map((row) => {
                 const qty = Math.max(0, row.unfulfillableQty ?? 0);
                 const shortTitle = (row.title || row.sku).split(" - ")[0];
                 return (
@@ -1155,9 +1189,22 @@ function HomeInner() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-medium underline"
+                onClick={() => {
+                  void snoozeUnfulfillableBanner();
+                }}
               >
                 Seller Central
               </a>
+              {" · "}
+              <button
+                type="button"
+                className="font-medium underline"
+                onClick={() => {
+                  void snoozeUnfulfillableBanner();
+                }}
+              >
+                Case opened
+              </button>
             </p>
           </div>
         ) : null}

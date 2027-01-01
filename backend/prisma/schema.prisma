@@ -830,6 +830,8 @@ model StockAlertCursor {
   reminder7SentAt  DateTime? @map("reminder7_sent_at")
   reminder30SentAt DateTime? @map("reminder30_sent_at")
   resolvedAt       DateTime? @map("resolved_at")
+  bannerSnoozedUntil DateTime? @map("banner_snoozed_until")
+  bannerSnoozedQty   Int       @default(0) @map("banner_snoozed_qty")
   payload          Json?
   updatedAt        DateTime  @updatedAt @map("updated_at")
   org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)

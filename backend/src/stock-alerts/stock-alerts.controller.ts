@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ClerkAuthGuard } from '../auth/clerk-auth.guard';
 import { StockAlertsService, type NotificationPrefs } from './stock-alerts.service';
 
@@ -10,6 +10,12 @@ export class StockAlertsController {
   @Get('summary')
   summary(@Req() req: { user: { orgId: string } }) {
     return this.alerts.dashboardSummary(req.user.orgId);
+  }
+
+  @UseGuards(ClerkAuthGuard)
+  @Post('unfulfillable/snooze')
+  snoozeUnfulfillable(@Req() req: { user: { orgId: string } }) {
+    return this.alerts.snoozeUnfulfillableBanner(req.user.orgId);
   }
 
   @UseGuards(ClerkAuthGuard)
