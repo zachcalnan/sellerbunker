@@ -209,7 +209,7 @@ function sellerCentralInventoryUrl(marketplaceId: string | null): string {
                     : marketplaceId === "A2EUQ1WTGCTBG2"
                       ? "sellercentral.amazon.ca"
                       : "sellercentral.amazon.co.uk";
-  return `https://${host}/inventory`;
+  return `microsoft-edge:https://${host}/inventory`;
 }
 
 function ProblemList({ title, rows }: { title: string; rows: string[] }) {
