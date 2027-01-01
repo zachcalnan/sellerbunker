@@ -521,6 +521,7 @@ export class AmazonSyncProcessor extends WorkerHost {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           this.logger.warn(`[AmazonSync] orders-batch-sync failed (userId=${userId}): ${msg}`);
+          await this.amazonService.noteOrderSyncFailure(userId, err);
         }
       }
     }

@@ -35,16 +35,18 @@ import {
 } from './stock-cost-sheet.util';
 import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
 import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
-import { parseUnfulfillableBreakdown } from '../stock-alerts/unfulfillable-reason.util';
 import { parseListingOfferState } from '../stock-alerts/listing-status.util';
 import { sanitizeSpApiErrorMessage } from '../stock-alerts/stock-alert-health.util';
 import { ordersQueryBeforeDate } from './orders-sync-window.util';
+import { shouldAdvanceOrdersLastSyncedAt } from './orders-sync-cursor.util';
 import {
   UK_MARKETPLACE_ID,
   filterLedgerEventsForSku,
+  ledgerReportNotReadyMessage,
   parseInventorySummaryDetail,
   parseLedgerDetailReport,
 } from './unfulfillable-detail.util';
+import { unfulfillableFieldsFromSummary } from '../stock-alerts/unfulfillable-stock.util';
 import { RedisService } from '../redis/redis.service';
 import type { IngestSupplierOrderDto } from './dto/ingest-supplier-order.dto';
 import { UsersService } from '../users/users.service';
@@ -7339,7 +7341,7 @@ export class AmazonService {
     // Full sync always advances the cursor. Hot sync also records a successful pull so
     // the 6-hour health banner tracks live ingest. Initial sync with maxOrders still
     // leaves the cursor alone so the 30-day backfill can run.
-    if (maxOrders == null || hotSync) {
+    if (shouldAdvanceOrdersLastSyncedAt({ hotSync, maxOrders })) {
       await this.prisma.sellerAccount.update({
         where: {
           userId_marketplace: {
@@ -7380,7 +7382,34 @@ export class AmazonService {
    * Scheduled every ~5 min so Seller Central orders appear in the app within ~10 min.
    */
   async syncHotRecentOrdersToDb(userId: string): Promise<void> {
-    await this.syncRecentOrdersToDb(userId, { hotSync: true, ignoreCursor: true });
+    try {
+      await this.syncRecentOrdersToDb(userId, { hotSync: true, ignoreCursor: true });
+    } catch (err) {
+      await this.noteOrderSyncFailure(userId, err);
+      throw err;
+    }
+  }
+
+  async noteOrderSyncFailure(userId: string, err: unknown): Promise<void> {
+    if (!this.stockAlerts) return;
+    try {
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { activeOrgId: true },
+      });
+      let orgId = user?.activeOrgId ?? null;
+      if (!orgId) {
+        const membership = await this.prisma.organizationMembership.findFirst({
+          where: { userId },
+          select: { orgId: true },
+        });
+        orgId = membership?.orgId ?? null;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.stockAlerts.noteOrderSyncError(orgId, msg);
+    } catch {
+      // Health recording must never hide the original sync failure.
+    }
   }
 
   private readonly hotOrdersSyncInFlight = new Set<string>();
@@ -15566,7 +15595,6 @@ const ingestInventorySummary = (
 
     const key = `${marketplaceId}::${sku}`;
     const rq = details.reservedQuantity ?? details.ReservedQuantity;
-    const uq = details.unfulfillableQuantity ?? details.UnfulfillableQuantity;
     const customerReserved = Number(
       rq?.pendingCustomerOrderQuantity ?? rq?.PendingCustomerOrderQuantity ?? 0,
     );
@@ -15618,8 +15646,8 @@ const ingestInventorySummary = (
     existing.reservedCustomer = customerReserved;
     existing.reservedTotal = totalReserved;
     existing.researching = researchingQty;
-    existing.unfulfillable =
-      uq?.totalUnfulfillableQuantity ?? uq?.TotalUnfulfillableQuantity ?? 0;
+    const unfulfillableFields = unfulfillableFieldsFromSummary(s);
+    existing.unfulfillable = unfulfillableFields.unfulfillableQty;
     existing.fcProcessingQty = fcProcessing;
     existing.customerOrdersQty = customerReserved;
     existing.transshipmentQty = transshipment;
@@ -15629,20 +15657,12 @@ const ingestInventorySummary = (
       details.afnInboundShippedQuantity ?? details.inboundShippedQuantity ?? 0;
     existing.inboundReceivingQty =
       details.afnInboundReceivingQuantity ?? details.inboundReceivingQuantity ?? 0;
-    existing.warehouseDamagedQty =
-      uq?.warehouseDamagedQuantity ?? uq?.WarehouseDamagedQuantity ?? 0;
-    existing.expiredQty = uq?.expiredQuantity ?? uq?.ExpiredQuantity ?? 0;
-    const unfulfillableBreakdown = parseUnfulfillableBreakdown(s);
-    existing.customerDamagedQty = unfulfillableBreakdown.customerDamaged;
-    existing.carrierDamagedQty = unfulfillableBreakdown.carrierDamaged;
-    existing.defectiveQty = unfulfillableBreakdown.defective;
-    existing.distributorDamagedQty = unfulfillableBreakdown.distributorDamaged;
-    if (!existing.warehouseDamagedQty) {
-      existing.warehouseDamagedQty = unfulfillableBreakdown.warehouseDamaged;
-    }
-    if (!existing.expiredQty) {
-      existing.expiredQty = unfulfillableBreakdown.expired;
-    }
+    existing.warehouseDamagedQty = unfulfillableFields.warehouseDamagedQty;
+    existing.expiredQty = unfulfillableFields.expiredQty;
+    existing.customerDamagedQty = unfulfillableFields.customerDamagedQty;
+    existing.carrierDamagedQty = unfulfillableFields.carrierDamagedQty;
+    existing.defectiveQty = unfulfillableFields.defectiveQty;
+    existing.distributorDamagedQty = unfulfillableFields.distributorDamagedQty;
     if (s?.asin != null || s?.ASIN != null) {
       existing.asin = (s?.asin ?? s?.ASIN ?? null) as string | null;
     }
@@ -21094,17 +21114,22 @@ try {
     let ledgerEvents: ReturnType<typeof parseLedgerDetailReport> = [];
     let ledgerError: string | null = null;
     try {
-      const end = new Date();
+      const end = new Date(Date.now() - 3 * 60 * 1000);
       const start = new Date(end.getTime() - 90 * 24 * 60 * 60 * 1000);
       const created = (await this.spApiClient.createReport(credentials, {
         reportType: 'GET_LEDGER_DETAIL_VIEW_DATA',
         dataStartTime: start.toISOString(),
         dataEndTime: end.toISOString(),
         marketplaceIds: [marketplaceId],
+        reportOptions: {
+          MSKU: sku,
+          ...(product.asin ? { ASIN: product.asin } : {}),
+        },
       })) as { reportId?: string };
       const reportId = created?.reportId;
       if (!reportId) throw new Error('Amazon did not return a ledger report id.');
       let documentId: string | null = null;
+      let lastStatus = '';
       for (let i = 0; i < 30; i++) {
         await new Promise((r) => setTimeout(r, 4000));
         const report = (await this.spApiClient.getReport(credentials, reportId)) as {
@@ -21112,6 +21137,7 @@ try {
           reportDocumentId?: string;
         };
         const status = report?.processingStatus ?? '';
+        lastStatus = status;
         if (status === 'DONE') {
           documentId = report.reportDocumentId ?? null;
           break;
@@ -21120,7 +21146,7 @@ try {
           throw new Error(`Amazon ledger report ${status}.`);
         }
       }
-      if (!documentId) throw new Error('Amazon ledger report timed out.');
+      if (!documentId) throw new Error(ledgerReportNotReadyMessage(lastStatus));
       const doc = (await this.spApiClient.getReportDocument(credentials, documentId)) as {
         url?: string;
         compressionAlgorithm?: string | null;

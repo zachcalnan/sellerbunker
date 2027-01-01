@@ -1,5 +1,6 @@
 import {
   filterLedgerEventsForSku,
+  ledgerReportNotReadyMessage,
   parseInventorySummaryDetail,
   parseLedgerDetailReport,
 } from './unfulfillable-detail.util';
@@ -58,5 +59,21 @@ describe('parseLedgerDetailReport', () => {
       fulfillmentCenter: 'LTN1',
     });
     expect(JSON.stringify(filtered[0])).not.toMatch(/customer-comments|buyer/i);
+  });
+
+  it('parses quoted Amazon ledger headers and keeps Receipts for the SKU or ASIN', () => {
+    const text = [
+      '"Date"\t"FNSKU"\t"ASIN"\t"MSKU"\t"Title"\t"Event Type"\t"Reference ID"\t"Quantity"\t"Fulfillment Center"\t"Disposition"\t"Reason"\t"Country"',
+      '"2026-12-01"\t"X001"\t"B0D6C59ZWB"\t"WG-FSVU-P85J"\t"Serum"\t"Receipts"\t"FBA15MZKR2TB"\t"10"\t"LTN1"\t"SELLABLE"\t""\t"GB"',
+      '"2026-12-20"\t"X001"\t"B0D6C59ZWB"\t"WG-FSVU-P85J"\t"Serum"\t"Adjustments"\t"ADJ1"\t"-10"\t"LTN1"\t"DEFECTIVE"\t"P"\t"GB"',
+    ].join('\n');
+    const events = parseLedgerDetailReport(text);
+    expect(events).toHaveLength(2);
+    const filtered = filterLedgerEventsForSku(events, 'WG-FSVU-P85J', 'B0D6C59ZWB');
+    expect(filtered.map((e) => e.eventType)).toEqual(['Receipts', 'Adjustments']);
+  });
+
+  it('explains when the ledger report is still processing', () => {
+    expect(ledgerReportNotReadyMessage('IN_PROGRESS')).toMatch(/still processing/);
   });
 });

@@ -20,9 +20,10 @@ import {
 import { AmazonService } from '../amazon/amazon.service';
 import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
 import {
-  formatUnfulfillableReasons,
-  parseUnfulfillableBreakdown,
-} from '../stock-alerts/unfulfillable-reason.util';
+  pickLatestUnfulfillableRows,
+  unfulfillableStockFromStoredRow,
+} from '../stock-alerts/unfulfillable-stock.util';
+import { countInboundProblems } from '../stock-alerts/inbound-problem.util';
 import {
   agedSurchargeQty,
   approachingAgedQty,
@@ -4330,22 +4331,27 @@ export class RepricerService {
       : [new Map(), [], [], []];
 
     const [mpRows, healthRow, sellerAccount, planningRows, returnRows, shipmentRows] = await Promise.all([
-      productIds.length
-        ? prisma.inventoryByMarketplace.findMany({
-            where: { userId: { in: memberUserIds }, productId: { in: productIds } },
-            select: {
-              productId: true,
-              unfulfillableQty: true,
-              researchingQty: true,
-              expiredQty: true,
-              fulfillableQty: true,
-              warehouseDamagedQty: true,
-              listingStatus: true,
-              listingHasOffer: true,
-              rawJson: true,
-            },
-          })
-        : Promise.resolve([]),
+      prisma.inventoryByMarketplace.findMany({
+        where: { userId: { in: memberUserIds } },
+        select: {
+          productId: true,
+          marketplaceId: true,
+          updatedAt: true,
+          unfulfillableQty: true,
+          researchingQty: true,
+          expiredQty: true,
+          fulfillableQty: true,
+          warehouseDamagedQty: true,
+          customerDamagedQty: true,
+          carrierDamagedQty: true,
+          defectiveQty: true,
+          distributorDamagedQty: true,
+          listingStatus: true,
+          listingHasOffer: true,
+          rawJson: true,
+          product: { select: { sku: true } },
+        },
+      }),
       prisma.orgAmazonHealth.findUnique({
         where: { orgId },
         select: {
@@ -4379,10 +4385,19 @@ export class RepricerService {
       prisma.shipment.findMany({
         where: { userId: { in: memberUserIds } },
         select: {
+          shipmentId: true,
           shipmentStatus: true,
           deliveryDate: true,
+          lastUpdatedDate: true,
+          updatedAt: true,
           itemLines: {
-            select: { quantityShipped: true, quantityReceived: true, quantityDamaged: true },
+            select: {
+              sellerSku: true,
+              fnsku: true,
+              quantityShipped: true,
+              quantityReceived: true,
+              quantityDamaged: true,
+            },
           },
         },
       }),
@@ -4392,22 +4407,42 @@ export class RepricerService {
       string,
       { unfulfillableQty: number; researchingQty: number; expiredQty: number; reason: string | null }
     >();
+    const stockBySku = new Map<
+      string,
+      { unfulfillableQty: number; researchingQty: number; expiredQty: number; reason: string | null }
+    >();
     let strandedListingCount = 0;
     let lostDamagedQty = 0;
-    for (const row of mpRows ?? []) {
-      const breakdown = parseUnfulfillableBreakdown(row.rawJson);
-      const reason = formatUnfulfillableReasons(breakdown);
+    const latestMpRows = pickLatestUnfulfillableRows(
+      (mpRows ?? []).map((row: any) => ({ ...row, sku: row.product?.sku ?? '' })),
+    );
+    for (const row of latestMpRows) {
+      const view = unfulfillableStockFromStoredRow(row);
       const prev = stockByProduct.get(String(row.productId)) ?? {
         unfulfillableQty: 0,
         researchingQty: 0,
         expiredQty: 0,
         reason: null,
       };
-      prev.unfulfillableQty += Number(row.unfulfillableQty ?? 0);
+      prev.unfulfillableQty += view.unfulfillableQty;
       prev.researchingQty += Number(row.researchingQty ?? 0);
-      prev.expiredQty += Number(row.expiredQty ?? 0);
-      if (!prev.reason && reason) prev.reason = reason;
+      prev.expiredQty += view.expiredQty;
+      if (!prev.reason && view.reason) prev.reason = view.reason;
       stockByProduct.set(String(row.productId), prev);
+      const sku = String(row.sku ?? '').trim();
+      if (sku) {
+        const skuPrev = stockBySku.get(sku) ?? {
+          unfulfillableQty: 0,
+          researchingQty: 0,
+          expiredQty: 0,
+          reason: null,
+        };
+        skuPrev.unfulfillableQty += view.unfulfillableQty;
+        skuPrev.researchingQty += Number(row.researchingQty ?? 0);
+        skuPrev.expiredQty += view.expiredQty;
+        if (!skuPrev.reason && view.reason) skuPrev.reason = view.reason;
+        stockBySku.set(sku, skuPrev);
+      }
       if (
         listingLooksStranded({
           fulfillableQty: Number(row.fulfillableQty ?? 0),
@@ -4434,20 +4469,7 @@ export class RepricerService {
         unsellableReturnQty += Number(row.quantity ?? 0);
       }
     }
-    let inboundProblemCount = 0;
-    for (const shipment of shipmentRows ?? []) {
-      const status = String(shipment.shipmentStatus ?? '').toUpperCase();
-      const late =
-        ['IN_TRANSIT', 'DELIVERED', 'CHECKED_IN', 'RECEIVING'].includes(status) &&
-        shipment.deliveryDate != null &&
-        nowExport.getTime() - new Date(shipment.deliveryDate).getTime() > 10 * 24 * 60 * 60 * 1000;
-      for (const line of shipment.itemLines ?? []) {
-        const closedShort =
-          ['CLOSED', 'CANCELLED', 'DELETED'].includes(status) &&
-          Number(line.quantityReceived ?? 0) < Number(line.quantityShipped ?? 0);
-        if (late || closedShort || Number(line.quantityDamaged ?? 0) > 0) inboundProblemCount += 1;
-      }
-    }
+    const inboundProblemCount = countInboundProblems(shipmentRows ?? [], nowExport);
 
     const logByProduct = new Map<string, any>();
     for (const l of latestLogs ?? []) logByProduct.set(String(l.productId), l);
@@ -4546,6 +4568,8 @@ export class RepricerService {
       const profitAtCurrent =
         current != null && cost != null && feeAtCurrent != null ? current - feeAtCurrent - cost : null;
       const inv = p.inventory ?? null;
+      const skuStock =
+        stockByProduct.get(String(p.id)) ?? stockBySku.get(String(p.sku ?? '')) ?? null;
       const ruleEndsAt = preset?.rule1EndsAt ? new Date(preset.rule1EndsAt) : null;
       const lastChange = changeByProduct.get(String(p.id)) ?? null;
       const latestLog = summarizeRepricerLogForExport(logByProduct.get(String(p.id)) ?? null);
@@ -4561,16 +4585,16 @@ export class RepricerService {
         title: p.title ?? null,
         enabled: Boolean(row.enabled),
         engineWillProcess: Boolean(row.enabled) && row.ruleSetId != null,
-        stock: inv
+        stock: inv || skuStock
           ? {
-              totalQty: toNumOrNull(inv.totalQty),
-              availableQty: toNumOrNull(inv.availableQty),
-              inboundQty: toNumOrNull(inv.inboundQty),
-              reservedQty: toNumOrNull(inv.reservedQty),
-              unfulfillableQty: stockByProduct.get(String(p.id))?.unfulfillableQty ?? 0,
-              unfulfillableReason: stockByProduct.get(String(p.id))?.reason ?? null,
-              researchingQty: stockByProduct.get(String(p.id))?.researchingQty ?? 0,
-              expiredQty: stockByProduct.get(String(p.id))?.expiredQty ?? 0,
+              totalQty: toNumOrNull(inv?.totalQty),
+              availableQty: toNumOrNull(inv?.availableQty),
+              inboundQty: toNumOrNull(inv?.inboundQty),
+              reservedQty: toNumOrNull(inv?.reservedQty),
+              unfulfillableQty: skuStock?.unfulfillableQty ?? 0,
+              unfulfillableReason: skuStock?.reason ?? null,
+              researchingQty: skuStock?.researchingQty ?? 0,
+              expiredQty: skuStock?.expiredQty ?? 0,
             }
           : null,
         cogs: costRaw,
@@ -4677,13 +4701,19 @@ export class RepricerService {
         lastSuccessfulPricePushAt: healthRow?.lastSuccessfulPricePushAt ?? null,
       },
       stockProblems: {
-        unfulfillableQty: [...stockByProduct.values()].reduce((n, r) => n + r.unfulfillableQty, 0),
-        researchingQty: [...stockByProduct.values()].reduce((n, r) => n + r.researchingQty, 0),
+        unfulfillableQty: latestMpRows.reduce(
+          (n, row) => n + unfulfillableStockFromStoredRow(row).unfulfillableQty,
+          0,
+        ),
+        researchingQty: latestMpRows.reduce((n, row) => n + Number(row.researchingQty ?? 0), 0),
         inboundProblemCount,
         strandedListingCount,
         unsellableReturnQty,
         expiringQty,
-        expiredQty: [...stockByProduct.values()].reduce((n, r) => n + r.expiredQty, 0),
+        expiredQty: latestMpRows.reduce(
+          (n, row) => n + unfulfillableStockFromStoredRow(row).expiredQty,
+          0,
+        ),
         agedInventoryQty,
         lostDamagedQty,
       },

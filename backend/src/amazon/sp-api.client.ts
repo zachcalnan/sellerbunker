@@ -829,6 +829,7 @@ export class AmazonSpApiClient {
       dataStartTime: string;
       dataEndTime: string;
       marketplaceIds: string[];
+      reportOptions?: Record<string, string>;
     },
   ): Promise<unknown> {
     return this.signedSpApiRequest(credentials, {

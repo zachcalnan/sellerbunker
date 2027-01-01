@@ -23,14 +23,13 @@ import {
   parseInventoryPlanningReport,
 } from './stock-alert-reports.util';
 import { listingLooksStranded } from './listing-status.util';
+import { isUnsellableReturnDisposition } from './unfulfillable-reason.util';
 import {
-  formatUnfulfillableReasons,
-  isUnsellableReturnDisposition,
-  parseUnfulfillableBreakdown,
-} from './unfulfillable-reason.util';
+  pickLatestUnfulfillableRows,
+  unfulfillableStockFromStoredRow,
+} from './unfulfillable-stock.util';
+import { listInboundProblems as listDedupedInboundProblems } from './inbound-problem.util';
 
-const LATE_INBOUND_STATUSES = ['IN_TRANSIT', 'DELIVERED', 'CHECKED_IN', 'RECEIVING'];
-const CLOSED_STATUSES = ['CLOSED', 'CANCELLED', 'DELETED'];
 const LOST_REIMBURSEMENT_REASONS = [
   'lost_warehouse',
   'damaged_warehouse',
@@ -230,15 +229,29 @@ export class StockAlertsService implements OnModuleInit {
     if (!orgId) return;
     const now = new Date();
     if (status >= 200 && status < 300) {
+      const previous = await this.prisma.orgAmazonHealth.findUnique({
+        where: { orgId },
+        select: { lastSpApiErrorStatus: true, lastSpApiErrorAt: true, lastSuccessfulSpApiAt: true },
+      });
+      const previousErrorStatus = previous?.lastSpApiErrorStatus ?? null;
+      const previousErrorAt = previous?.lastSpApiErrorAt ?? null;
+      const previousSuccessAt = previous?.lastSuccessfulSpApiAt ?? null;
       await this.prisma.orgAmazonHealth.upsert({
         where: { orgId },
         create: { orgId, lastSuccessfulSpApiAt: now, bannerActive: false, bannerReason: null },
         update: { lastSuccessfulSpApiAt: now },
       });
       await this.refreshHealthBanner(orgId);
+      const authWasFailing =
+        (previousErrorStatus === 401 || previousErrorStatus === 403) &&
+        previousErrorAt != null &&
+        (previousSuccessAt == null || previousErrorAt.getTime() > previousSuccessAt.getTime());
+      if (authWasFailing) {
+        await this.recoverOrderSyncAfterAuth(orgId);
+      }
       return;
     }
-    if (status !== 401 && status !== 403) return;
+    if (status === 429) return;
     const message = sanitizeSpApiErrorMessage(rawMessage);
     await this.prisma.orgAmazonHealth.upsert({
       where: { orgId },
@@ -254,7 +267,24 @@ export class StockAlertsService implements OnModuleInit {
         lastSpApiErrorStatus: status,
       },
     });
-    await this.refreshHealthBanner(orgId, true);
+    await this.refreshHealthBanner(orgId, status === 401 || status === 403);
+  }
+
+  async noteOrderSyncError(orgId: string | null | undefined, rawMessage: string): Promise<void> {
+    if (!orgId) return;
+    const statusMatch = String(rawMessage).match(/\((\d{3})\)/);
+    const status = statusMatch ? Number(statusMatch[1]) : 500;
+    await this.noteSpApiResult(orgId, Number.isFinite(status) ? status : 500, rawMessage);
+  }
+
+  private async recoverOrderSyncAfterAuth(orgId: string): Promise<void> {
+    if (!this.amazon) return;
+    try {
+      await this.amazon.ensureRecentOrdersSyncedForOrg(orgId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`[stock-alerts] order sync recover failed for org ${orgId}: ${sanitizeSpApiErrorMessage(msg)}`);
+    }
   }
 
   async notePricePush(orgId: string, ok: boolean): Promise<void> {
@@ -370,9 +400,12 @@ export class StockAlertsService implements OnModuleInit {
         shipmentId: true,
         shipmentStatus: true,
         deliveryDate: true,
+        lastUpdatedDate: true,
+        updatedAt: true,
         itemLines: {
           select: {
             sellerSku: true,
+            fnsku: true,
             asin: true,
             productTitle: true,
             quantityShipped: true,
@@ -382,41 +415,48 @@ export class StockAlertsService implements OnModuleInit {
         },
       },
     });
-    const now = new Date();
+    const problems = listDedupedInboundProblems(shipments);
+    const problemKeys = new Set(problems.map((p) => `${p.shipmentId}|${p.sku}`));
+    const seen = new Set<string>();
     for (const shipment of shipments) {
-      const status = (shipment.shipmentStatus ?? '').toUpperCase();
-      const late =
-        LATE_INBOUND_STATUSES.includes(status) &&
-        shipment.deliveryDate != null &&
-        now.getTime() - shipment.deliveryDate.getTime() > 10 * 24 * 60 * 60 * 1000;
       for (const line of shipment.itemLines) {
-        const short = Math.max(0, line.quantityShipped - line.quantityReceived);
-        const unsellable = line.quantityDamaged;
-        const closedShort = CLOSED_STATUSES.includes(status) && short > 0;
-        const problemQty = (late ? line.quantityShipped : 0) + (closedShort || unsellable > 0 ? short + unsellable : 0);
-        const subject = `${shipment.shipmentId}|${line.sellerSku}`;
-        const body = late
-          ? `${shipment.shipmentId} ${line.sellerSku} still ${status} more than 10 days after expected arrival.`
-          : `${line.sellerSku} on ${shipment.shipmentId}: shipped ${line.quantityShipped}, received ${line.quantityReceived}${unsellable ? `, unsellable ${unsellable}` : ''}.`;
-        await this.applyCountAlert({
-          orgId,
-          kind: 'inbound',
-          subjectKey: subject,
-          qty: late || closedShort || unsellable > 0 ? Math.max(problemQty, 1) : 0,
-          title: 'Inbound shipment problem',
-          body,
-          url: '/shipments',
-          payload: {
-            shipmentId: shipment.shipmentId,
-            sku: line.sellerSku,
-            asin: line.asin,
-            shipped: line.quantityShipped,
-            received: line.quantityReceived,
-            unsellable,
-            status,
-          },
-        });
+        seen.add(`${shipment.shipmentId}|${line.sellerSku}`);
       }
+    }
+    for (const problem of problems) {
+      const short = Math.max(0, problem.shipped - problem.received);
+      const subject = `${problem.shipmentId}|${problem.sku}`;
+      const body = problem.late
+        ? `${problem.shipmentId} ${problem.sku} still ${problem.status} more than 10 days after expected arrival.`
+        : `${problem.sku} on ${problem.shipmentId}: shipped ${problem.shipped}, received ${problem.received}.`;
+      await this.applyCountAlert({
+        orgId,
+        kind: 'inbound',
+        subjectKey: subject,
+        qty: Math.max(short, 1),
+        title: 'Inbound shipment problem',
+        body,
+        url: '/shipments',
+        payload: {
+          shipmentId: problem.shipmentId,
+          sku: problem.sku,
+          shipped: problem.shipped,
+          received: problem.received,
+          status: problem.status,
+        },
+      });
+    }
+    for (const subject of seen) {
+      if (problemKeys.has(subject)) continue;
+      await this.applyCountAlert({
+        orgId,
+        kind: 'inbound',
+        subjectKey: subject,
+        qty: 0,
+        title: 'Inbound shipment problem',
+        body: '',
+        url: '/shipments',
+      });
     }
   }
 
@@ -778,6 +818,7 @@ export class StockAlertsService implements OnModuleInit {
       where: { userId: { in: userIds } },
       select: {
         marketplaceId: true,
+        updatedAt: true,
         fulfillableQty: true,
         researchingQty: true,
         unfulfillableQty: true,
@@ -801,13 +842,14 @@ export class StockAlertsService implements OnModuleInit {
         },
       },
     });
-    const byKey = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) {
-      const key = `${row.product.sku}|${row.marketplaceId}`;
-      if (!byKey.has(key)) byKey.set(key, row);
-    }
-    return [...byKey.values()].map((row) => {
-      const breakdown = parseUnfulfillableBreakdown(row.rawJson);
+    const latest = pickLatestUnfulfillableRows(
+      rows.map((row) => ({
+        ...row,
+        sku: row.product.sku,
+      })),
+    );
+    return latest.map((row) => {
+      const view = unfulfillableStockFromStoredRow(row);
       return {
         sku: row.product.sku,
         asin: row.product.asin,
@@ -815,25 +857,18 @@ export class StockAlertsService implements OnModuleInit {
         marketplaceId: row.marketplaceId,
         fulfillableQty: row.fulfillableQty,
         researchingQty: row.researchingQty,
-        unfulfillableQty: row.unfulfillableQty,
-        expiredQty: row.expiredQty,
-        warehouseDamagedQty: row.warehouseDamagedQty,
-        customerDamagedQty: row.customerDamagedQty || breakdown.customerDamaged,
-        carrierDamagedQty: row.carrierDamagedQty || breakdown.carrierDamaged,
-        defectiveQty: row.defectiveQty || breakdown.defective,
-        distributorDamagedQty: row.distributorDamagedQty || breakdown.distributorDamaged,
+        unfulfillableQty: view.unfulfillableQty,
+        expiredQty: view.expiredQty,
+        warehouseDamagedQty: view.breakdown.warehouseDamaged,
+        customerDamagedQty: view.breakdown.customerDamaged,
+        carrierDamagedQty: view.breakdown.carrierDamaged,
+        defectiveQty: view.breakdown.defective,
+        distributorDamagedQty: view.breakdown.distributorDamaged,
         listingStatus: row.listingStatus,
         listingHasOffer: row.listingHasOffer,
         cost: num(row.product.costOfGoods),
         price: num(row.product.currentListedPrice),
-        reason: formatUnfulfillableReasons({
-          customerDamaged: row.customerDamagedQty || breakdown.customerDamaged,
-          warehouseDamaged: row.warehouseDamagedQty || breakdown.warehouseDamaged,
-          carrierDamaged: row.carrierDamagedQty || breakdown.carrierDamaged,
-          distributorDamaged: row.distributorDamagedQty || breakdown.distributorDamaged,
-          defective: row.defectiveQty || breakdown.defective,
-          expired: row.expiredQty || breakdown.expired,
-        }),
+        reason: view.reason,
       };
     });
   }
@@ -964,9 +999,12 @@ export class StockAlertsService implements OnModuleInit {
         shipmentId: true,
         shipmentStatus: true,
         deliveryDate: true,
+        lastUpdatedDate: true,
+        updatedAt: true,
         itemLines: {
           select: {
             sellerSku: true,
+            fnsku: true,
             asin: true,
             quantityShipped: true,
             quantityReceived: true,
@@ -975,40 +1013,25 @@ export class StockAlertsService implements OnModuleInit {
         },
       },
     });
-    const now = new Date();
-    const out: Array<{
-      shipmentId: string;
-      sku: string;
-      asin: string | null;
-      status: string;
-      shipped: number;
-      received: number;
-      unsellable: number;
-      late: boolean;
-    }> = [];
+    const asinByKey = new Map<string, string | null>();
+    const damagedByKey = new Map<string, number>();
     for (const shipment of shipments) {
-      const status = (shipment.shipmentStatus ?? '').toUpperCase();
-      const late =
-        LATE_INBOUND_STATUSES.includes(status) &&
-        shipment.deliveryDate != null &&
-        now.getTime() - shipment.deliveryDate.getTime() > 10 * 24 * 60 * 60 * 1000;
       for (const line of shipment.itemLines) {
-        const short = line.quantityReceived < line.quantityShipped;
-        const closedShort = CLOSED_STATUSES.includes(status) && short;
-        if (!late && !closedShort && line.quantityDamaged <= 0) continue;
-        out.push({
-          shipmentId: shipment.shipmentId,
-          sku: line.sellerSku,
-          asin: line.asin,
-          status,
-          shipped: line.quantityShipped,
-          received: line.quantityReceived,
-          unsellable: line.quantityDamaged,
-          late,
-        });
+        const key = `${shipment.shipmentId}|${line.sellerSku}`;
+        asinByKey.set(key, line.asin);
+        damagedByKey.set(key, line.quantityDamaged);
       }
     }
-    return out;
+    return listDedupedInboundProblems(shipments).map((problem) => ({
+      shipmentId: problem.shipmentId,
+      sku: problem.sku,
+      asin: asinByKey.get(`${problem.shipmentId}|${problem.sku}`) ?? null,
+      status: problem.status,
+      shipped: problem.shipped,
+      received: problem.received,
+      unsellable: damagedByKey.get(`${problem.shipmentId}|${problem.sku}`) ?? 0,
+      late: problem.late,
+    }));
   }
 
   private async pullReport(

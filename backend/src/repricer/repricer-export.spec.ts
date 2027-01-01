@@ -466,11 +466,13 @@ describe('RepricerService.exportForApiKey', () => {
       'inventoryByMarketplace.findMany': () => [
         {
           productId: p.id,
+          marketplaceId: 'A1F83G8C2ARO7P',
+          product: { sku: p.sku },
           unfulfillableQty: 2,
           researchingQty: 1,
           expiredQty: 0,
           fulfillableQty: 3,
-          warehouseDamagedQty: 1,
+          warehouseDamagedQty: 0,
           listingStatus: 'BUYABLE',
           listingHasOffer: true,
           rawJson: {
@@ -489,9 +491,103 @@ describe('RepricerService.exportForApiKey', () => {
     });
     expect(out.skus[0].stock!.unfulfillableQty).toBe(2);
     expect(out.skus[0].stock!.unfulfillableReason).toMatch(/customer damaged 2/);
+    expect(out.stockProblems.unfulfillableQty).toBe(2);
     expect(out.health.lastSpApiError?.message).toMatch(/LWA secret token/);
     expect(JSON.stringify(out)).not.toContain('super-secret-key');
     expect(out.readOnly).toBe(true);
+  });
+
+  it('counts unfulfillable stock for SKUs that are not in the repricer list', async () => {
+    const enrolled = product();
+    const { out } = await exportFor([selectedRow(enrolled)], {
+      'inventoryByMarketplace.findMany': () => [
+        {
+          productId: 'p-unenrolled',
+          marketplaceId: 'A1F83G8C2ARO7P',
+          updatedAt: new Date('2027-01-01T17:18:00Z'),
+          unfulfillableQty: 10,
+          researchingQty: 0,
+          expiredQty: 0,
+          fulfillableQty: 0,
+          warehouseDamagedQty: 0,
+          customerDamagedQty: 0,
+          carrierDamagedQty: 0,
+          defectiveQty: 0,
+          distributorDamagedQty: 0,
+          listingStatus: 'BUYABLE',
+          listingHasOffer: true,
+          rawJson: {
+            sellerSku: 'WG-FSVU-P85J',
+            inventoryDetails: {
+              unfulfillableQuantity: {
+                defectiveQuantity: 10,
+                totalUnfulfillableQuantity: 10,
+              },
+            },
+          },
+          product: { sku: 'WG-FSVU-P85J' },
+        },
+      ],
+    });
+    expect(out.skus.map((s: any) => s.sku)).toEqual([enrolled.sku]);
+    expect(out.stockProblems.unfulfillableQty).toBe(10);
+    expect(JSON.stringify(out)).not.toMatch(/buyer|address|email/i);
+  });
+
+  it('dedupes inbound shipment lines and ignores old closed receipts', async () => {
+    const { out } = await exportFor([selectedRow(product())], {
+      'shipment.findMany': () => [
+        {
+          shipmentId: 'FBA15MZKR2TB',
+          shipmentStatus: 'CHECKED_IN',
+          deliveryDate: new Date('2026-12-05T23:59:00Z'),
+          lastUpdatedDate: new Date('2026-11-27T15:59:23Z'),
+          updatedAt: new Date('2027-01-01T04:19:47Z'),
+          itemLines: [
+            {
+              sellerSku: 'WG-FSVU-P85J',
+              fnsku: 'X002G35AON',
+              quantityShipped: 10,
+              quantityReceived: 0,
+              quantityDamaged: 0,
+            },
+          ],
+        },
+        {
+          shipmentId: 'FBA15MZKR2TB',
+          shipmentStatus: 'CHECKED_IN',
+          deliveryDate: new Date('2026-12-05T23:59:00Z'),
+          lastUpdatedDate: new Date('2026-11-27T15:59:23Z'),
+          updatedAt: new Date('2027-01-01T16:18:02Z'),
+          itemLines: [
+            {
+              sellerSku: 'WG-FSVU-P85J',
+              fnsku: 'X002G35AON',
+              quantityShipped: 10,
+              quantityReceived: 10,
+              quantityDamaged: 0,
+            },
+          ],
+        },
+        {
+          shipmentId: 'FBA-OLD-CLOSED',
+          shipmentStatus: 'CLOSED',
+          deliveryDate: new Date('2026-09-01T00:00:00Z'),
+          lastUpdatedDate: new Date('2026-09-10T00:00:00Z'),
+          updatedAt: new Date('2026-09-10T00:00:00Z'),
+          itemLines: [
+            {
+              sellerSku: 'SKU-OLD',
+              fnsku: 'XOLD',
+              quantityShipped: 4,
+              quantityReceived: 4,
+              quantityDamaged: 0,
+            },
+          ],
+        },
+      ],
+    });
+    expect(out.stockProblems.inboundProblemCount).toBe(0);
   });
 
   it('flags missing / suspicious COGS like the engine', async () => {

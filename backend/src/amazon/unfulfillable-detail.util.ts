@@ -120,20 +120,34 @@ export function parseInventorySummaryDetail(summary: unknown): {
   };
 }
 
+function cleanTsvCell(value: string): string {
+  return value.replace(/^\uFEFF/, '').replace(/^"|"$/g, '').trim();
+}
+
 function splitTsv(text: string): string[][] {
   return text
+    .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
-    .map((line) => line.split('\t').map((c) => c.trim()));
+    .map((line) => line.split('\t').map((c) => cleanTsvCell(c)));
 }
 
 function headerIndex(header: string[], names: string[]): number {
-  const lower = header.map((h) => h.toLowerCase());
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const lower = header.map((h) => norm(h));
   for (const name of names) {
-    const i = lower.indexOf(name.toLowerCase());
+    const i = lower.indexOf(norm(name));
     if (i >= 0) return i;
   }
   return -1;
+}
+
+export function ledgerReportNotReadyMessage(status: string | null | undefined): string {
+  const s = String(status ?? '').trim().toUpperCase();
+  if (!s || s === 'IN_QUEUE' || s === 'IN_PROGRESS') {
+    return 'Amazon ledger report is still processing. Try again in a minute.';
+  }
+  return `Amazon ledger report is not ready (${s}).`;
 }
 
 function cell(row: string[], i: number): string {
@@ -145,7 +159,7 @@ export function parseLedgerDetailReport(text: string): LedgerDetailEvent[] {
   if (rows.length < 2) return [];
   const header = rows[0];
   const iDate = headerIndex(header, ['date', 'date and time', 'datetime']);
-  const iSku = headerIndex(header, ['msku', 'sku', 'seller-sku']);
+  const iSku = headerIndex(header, ['msku', 'sku', 'seller-sku', 'seller sku']);
   const iAsin = headerIndex(header, ['asin']);
   const iEvent = headerIndex(header, ['event type', 'event-type']);
   const iRef = headerIndex(header, ['reference id', 'reference-id', 'referenceid']);
@@ -153,10 +167,14 @@ export function parseLedgerDetailReport(text: string): LedgerDetailEvent[] {
   const iFc = headerIndex(header, ['fulfillment center', 'fulfillment-center', 'fc']);
   const iDisp = headerIndex(header, ['disposition']);
   const iReason = headerIndex(header, ['reason']);
+  if (iSku < 0 && iAsin < 0) {
+    throw new Error('Amazon ledger report headers were not recognised.');
+  }
   const out: LedgerDetailEvent[] = [];
   for (const row of rows.slice(1)) {
     const sku = cell(row, iSku);
-    if (!sku) continue;
+    const asin = cell(row, iAsin);
+    if (!sku && !asin) continue;
     out.push({
       date: cell(row, iDate) || null,
       eventType: cell(row, iEvent),
@@ -166,7 +184,7 @@ export function parseLedgerDetailReport(text: string): LedgerDetailEvent[] {
       reason: cell(row, iReason),
       fulfillmentCenter: cell(row, iFc),
       sku,
-      asin: cell(row, iAsin) || null,
+      asin: asin || null,
     });
   }
   return out;
@@ -180,7 +198,7 @@ export function filterLedgerEventsForSku(
   const skuNorm = sku.trim().toUpperCase();
   const asinNorm = (asin ?? '').trim().toUpperCase();
   return events.filter((event) => {
-    if (event.sku.trim().toUpperCase() === skuNorm) return true;
+    if (event.sku.trim() && event.sku.trim().toUpperCase() === skuNorm) return true;
     return Boolean(asinNorm) && (event.asin ?? '').trim().toUpperCase() === asinNorm;
   });
 }
