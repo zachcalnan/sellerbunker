@@ -26,6 +26,7 @@ import { PushModule } from '../push/push.module';
 import { KeepaClient } from './keepa.client';
 import { DealCheckService } from './deal-check.service';
 import { FbaReimbursementSyncScheduler } from './fba-reimbursement-sync.scheduler';
+import { LwaSecretAlertService } from './lwa-secret-alert.service';
 
 @Module({
   imports: [
@@ -45,6 +46,7 @@ import { FbaReimbursementSyncScheduler } from './fba-reimbursement-sync.schedule
   providers: [
     AmazonService,
     AmazonSpApiClient,
+    LwaSecretAlertService,
     AmazonSyncService,
     AmazonSyncProcessor,
     AmazonOrdersHotSyncProcessor,

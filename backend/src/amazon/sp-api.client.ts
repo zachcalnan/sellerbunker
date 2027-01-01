@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { LwaSecretAlertService } from './lwa-secret-alert.service';
 import * as https from 'https';
 import * as crypto from 'crypto';
 import * as zlib from 'zlib';
@@ -28,7 +29,10 @@ export class AmazonSpApiClient {
   private readonly useSandbox: boolean;
   private readonly logger = new Logger(AmazonSpApiClient.name);
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() private readonly lwaSecretAlert?: LwaSecretAlertService,
+  ) {
     const flag = (this.configService.get<string>('SPAPI_USE_SANDBOX') ?? '').toLowerCase();
     this.useSandbox = ['1', 'true', 'yes'].includes(flag);
   }
@@ -927,9 +931,9 @@ export class AmazonSpApiClient {
     });
 
     if (response.statusCode !== 200) {
-      throw new Error(
-        `LWA token request failed: ${response.statusCode} ${response.body}`,
-      );
+      const message = `LWA token request failed: ${response.statusCode} ${response.body}`;
+      this.lwaSecretAlert?.noteFailure(message);
+      throw new Error(message);
     }
 
     const data = JSON.parse(response.body) as {
@@ -1085,6 +1089,7 @@ export class AmazonSpApiClient {
     }
 
     if (!response.body) {
+      this.lwaSecretAlert?.noteSuccess();
       return null;
     }
 
@@ -1119,11 +1124,12 @@ export class AmazonSpApiClient {
           // ignore parse errors
         }
       }
-      throw new Error(
-        `SP-API request failed: ${options.method} ${options.path} (${response.statusCode}) ${response.body}`,
-      );
+      const message = `SP-API request failed: ${options.method} ${options.path} (${response.statusCode}) ${response.body}`;
+      this.lwaSecretAlert?.noteFailure(message);
+      throw new Error(message);
     }
 
+    this.lwaSecretAlert?.noteSuccess();
     try {
       return JSON.parse(response.body);
     } catch {
