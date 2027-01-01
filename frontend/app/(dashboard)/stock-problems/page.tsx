@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { getDevImpersonationHeaders } from "@/lib/impersonation";
 import { useDisplaySettings } from "@/contexts/display-settings-context";
+import { useMarketplace } from "@/contexts/marketplace-context";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
@@ -37,6 +38,8 @@ export default function StockProblemsPage() {
   const searchParams = useSearchParams();
   const devImpersonate = searchParams.get("impersonate");
   const { backgroundClass } = useDisplaySettings();
+  const { selectedMarketplaceId } = useMarketplace();
+  const sellerCentralUrl = sellerCentralInventoryUrl(selectedMarketplaceId);
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -118,6 +121,17 @@ export default function StockProblemsPage() {
                 </li>
               ))}
             </ul>
+            <p className="mt-3 text-sm">
+              <a
+                href={sellerCentralUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium underline"
+              >
+                Open Seller Central
+              </a>
+              {" "}to create a removal order or check reimbursement.
+            </p>
           </section>
         ) : null}
 
@@ -126,17 +140,6 @@ export default function StockProblemsPage() {
           rows={(data?.researching ?? []).map(
             (r) => `${r.title || r.sku} (${r.sku}) ${r.marketplaceId}: ${r.researchingQty}`,
           )}
-        />
-        <ProblemList
-          title="Inbound"
-          rows={(data?.inbound ?? [])
-            .filter((r) => r.received < r.shipped || r.unsellable > 0)
-            .map(
-              (r) =>
-                `${r.shipmentId} ${r.sku}: shipped ${r.shipped}, received ${r.received}${
-                  r.unsellable ? `, unsellable ${r.unsellable}` : ""
-                } (${r.status}${r.late ? ", late" : ""})`,
-            )}
         />
         <ProblemList
           title="Stranded or suppressed"
@@ -172,7 +175,6 @@ export default function StockProblemsPage() {
         {data &&
         (data.unfulfillable?.length ?? 0) === 0 &&
         (data.researching?.length ?? 0) === 0 &&
-        (data.inbound ?? []).filter((r) => r.received < r.shipped || r.unsellable > 0).length === 0 &&
         (data.stranded?.length ?? 0) === 0 &&
         (data.returns?.length ?? 0) === 0 &&
         (data.expiring?.length ?? 0) === 0 &&
@@ -184,6 +186,30 @@ export default function StockProblemsPage() {
       </div>
     </div>
   );
+}
+
+function sellerCentralInventoryUrl(marketplaceId: string | null): string {
+  const host =
+    marketplaceId === "A1PA6795UKMFR9"
+      ? "sellercentral.amazon.de"
+      : marketplaceId === "A13V1IB3VIYZZH"
+        ? "sellercentral.amazon.fr"
+        : marketplaceId === "APJ6JRA9NG5V4"
+          ? "sellercentral.amazon.it"
+          : marketplaceId === "A1RKKUPIHCS9HS"
+            ? "sellercentral.amazon.es"
+            : marketplaceId === "A1805IZSGTT6HS"
+              ? "sellercentral.amazon.nl"
+              : marketplaceId === "A2NODRKZP88ZB9"
+                ? "sellercentral.amazon.se"
+                : marketplaceId === "A1C3SOZRARQ6R3"
+                  ? "sellercentral.amazon.pl"
+                  : marketplaceId === "ATVPDKIKX0DER"
+                    ? "sellercentral.amazon.com"
+                    : marketplaceId === "A2EUQ1WTGCTBG2"
+                      ? "sellercentral.amazon.ca"
+                      : "sellercentral.amazon.co.uk";
+  return `https://${host}/inventory`;
 }
 
 function ProblemList({ title, rows }: { title: string; rows: string[] }) {
