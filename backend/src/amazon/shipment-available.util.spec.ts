@@ -1,5 +1,7 @@
 import {
   allocateReachedAvailableByLine,
+  calendarDaysBetween,
+  firstDateAllShipmentUnitsAvailable,
   unitsReachedAvailable,
 } from './shipment-available.util';
 
@@ -91,5 +93,73 @@ describe('allocateReachedAvailableByLine', () => {
     });
     expect(allocated.get('early-line')).toBe(10);
     expect(allocated.get('later-line')).toBe(20);
+  });
+});
+
+describe('firstDateAllShipmentUnitsAvailable', () => {
+  const shipment = {
+    shipmentKey: 'ship',
+    startMs: Date.parse('2026-12-16T13:09:47.000Z'),
+    lines: [{ lineId: 'line', sku: 'SKU', sent: 6, received: 6 }],
+  };
+
+  it('returns the first day every sent unit had become available', () => {
+    const day = firstDateAllShipmentUnitsAvailable({
+      shipmentKey: 'ship',
+      sent: 6,
+      shipments: [shipment],
+      availabilityBySku: new Map([
+        [
+          'SKU',
+          [
+            { day: new Date('2026-12-16T00:00:00.000Z'), availableQty: 1 },
+            { day: new Date('2026-12-18T00:00:00.000Z'), availableQty: 6 },
+          ],
+        ],
+      ]),
+      sales: [],
+      currentAvailableBySku: new Map([['SKU', 6]]),
+      today: new Date('2026-12-20T12:00:00.000Z'),
+    });
+    expect(day?.toISOString()).toBe('2026-12-18T00:00:00.000Z');
+    expect(
+      calendarDaysBetween(
+        new Date('2026-12-15T00:00:00.000Z'),
+        day!,
+      ),
+    ).toBe(3);
+  });
+
+  it('counts units that became available and then sold', () => {
+    const day = firstDateAllShipmentUnitsAvailable({
+      shipmentKey: 'ship',
+      sent: 6,
+      shipments: [shipment],
+      availabilityBySku: new Map([
+        ['SKU', [{ day: new Date('2026-12-17T00:00:00.000Z'), availableQty: 2 }]],
+      ]),
+      sales: [
+        { sku: 'SKU', orderDate: new Date('2026-12-17T15:00:00.000Z'), quantity: 4 },
+      ],
+      currentAvailableBySku: new Map([['SKU', 2]]),
+      today: new Date('2026-12-20T12:00:00.000Z'),
+    });
+    expect(day?.toISOString()).toBe('2026-12-17T00:00:00.000Z');
+  });
+
+  it('stays empty until every sent unit has become available', () => {
+    expect(
+      firstDateAllShipmentUnitsAvailable({
+        shipmentKey: 'ship',
+        sent: 6,
+        shipments: [shipment],
+        availabilityBySku: new Map([
+          ['SKU', [{ day: new Date('2026-12-18T00:00:00.000Z'), availableQty: 1 }]],
+        ]),
+        sales: [],
+        currentAvailableBySku: new Map([['SKU', 1]]),
+        today: new Date('2026-12-20T12:00:00.000Z'),
+      }),
+    ).toBeNull();
   });
 });

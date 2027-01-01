@@ -87,6 +87,8 @@ import {
 } from './replenish-velocity.util';
 import {
   allocateReachedAvailableByLine,
+  calendarDaysBetween,
+  firstDatesAllShipmentUnitsAvailable,
   unitsReachedAvailable,
 } from './shipment-available.util';
 import {
@@ -12690,6 +12692,42 @@ export class AmazonService {
     return qty;
   }
 
+  private reachedAvailableShipments(
+    shipments: Array<{
+      id: string;
+      checkedInDate?: Date | null;
+      deliveryDate?: Date | null;
+      itemLines: Array<{
+        id: string;
+        sellerSku: string;
+        quantityShipped: number;
+        quantityReceived: number;
+      }>;
+    }>,
+  ) {
+    return shipments.map((shipment) => {
+      const start = this.shipmentReachedAvailableStart(shipment);
+      return {
+        shipmentKey: shipment.id,
+        startMs: start ? start.getTime() : null,
+        lines: shipment.itemLines.map((line) => ({
+          lineId: line.id,
+          sku: line.sellerSku,
+          sent: line.quantityShipped ?? 0,
+          received: line.quantityReceived ?? 0,
+        })),
+      };
+    });
+  }
+
+  private sentToAllAvailableDays(
+    sentDate: Date | null,
+    allAvailableOn: Date | null | undefined,
+  ): number | null {
+    if (!sentDate || !allAvailableOn) return null;
+    return calendarDaysBetween(sentDate, allAvailableOn);
+  }
+
   private allocateReachedAvailableByLineId(
     shipments: Array<{
       id: string;
@@ -13515,6 +13553,12 @@ export class AmazonService {
       availableBySku,
       sales,
     );
+    const allAvailableOnByShipment = firstDatesAllShipmentUnitsAvailable({
+      shipments: this.reachedAvailableShipments(rows),
+      availabilityBySku,
+      sales,
+      currentAvailableBySku: availableBySku,
+    });
 
     const mapped = rows.map((s) => {
       const resolved = { ...s, ...this.resolveShipmentUnitTotals(s) };
@@ -13547,8 +13591,17 @@ export class AmazonService {
         0,
       );
       const paid = reimbursements.get(s.shipmentId);
+      const mappedRow = this.mapShipmentRow({
+        ...resolved,
+        _count: { itemLines: items.length },
+      });
+      const sentDate = s.pickupDate ?? (mappedRow.createdDate ? new Date(mappedRow.createdDate) : null);
       return {
-        ...this.mapShipmentRow({ ...resolved, _count: { itemLines: items.length } }),
+        ...mappedRow,
+        checkInDurationDays: this.sentToAllAvailableDays(
+          sentDate,
+          allAvailableOnByShipment.get(s.id),
+        ),
         items,
         itemLineCount: items.length,
         unitsAvailable,
@@ -14055,6 +14108,12 @@ export class AmazonService {
       availableBySku,
       sales,
     );
+    const allAvailableOnByShipment = firstDatesAllShipmentUnitsAvailable({
+      shipments: this.reachedAvailableShipments(siblingShipments),
+      availabilityBySku,
+      sales,
+      currentAvailableBySku: availableBySku,
+    });
 
     const resolved = { ...row, ...this.resolveShipmentUnitTotals(row) };
     const items = row.itemLines.map((line) =>
@@ -14076,8 +14135,19 @@ export class AmazonService {
       ...resolved,
       _count: { itemLines: items.length },
     });
+    const sentDate =
+      row.pickupDate ?? (summary.createdDate ? new Date(summary.createdDate) : null);
 
-    return { ...summary, items, itemLineCount: items.length, unitsAvailable };
+    return {
+      ...summary,
+      checkInDurationDays: this.sentToAllAvailableDays(
+        sentDate,
+        allAvailableOnByShipment.get(row.id),
+      ),
+      items,
+      itemLineCount: items.length,
+      unitsAvailable,
+    };
   }
 
   /**
