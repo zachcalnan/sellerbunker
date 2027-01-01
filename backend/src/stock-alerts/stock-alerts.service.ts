@@ -29,6 +29,10 @@ import {
   unfulfillableStockFromStoredRow,
 } from './unfulfillable-stock.util';
 import { listInboundProblems as listDedupedInboundProblems } from './inbound-problem.util';
+import {
+  unfulfillableBannerHidden,
+  unfulfillableBannerSnoozeUntil,
+} from './unfulfillable-banner-snooze.util';
 
 const LOST_REIMBURSEMENT_REASONS = [
   'lost_warehouse',
@@ -113,6 +117,11 @@ export class StockAlertsService implements OnModuleInit {
   async dashboardSummary(orgId: string) {
     const health = await this.readHealthSnapshot(orgId);
     const slices = await this.loadInventorySlices(orgId);
+    const snoozes = await this.prisma.stockAlertCursor.findMany({
+      where: { orgId, kind: 'unfulfillable' },
+      select: { subjectKey: true, bannerSnoozedUntil: true, bannerSnoozedQty: true },
+    });
+    const snoozeByKey = new Map(snoozes.map((row) => [row.subjectKey, row]));
     const unfulfillable = slices
       .filter((slice) => slice.unfulfillableQty > 0)
       .map((slice) => ({
@@ -212,9 +221,19 @@ export class StockAlertsService implements OnModuleInit {
         availableQty: row.availableQty,
       }));
 
+    const unfulfillableBanner = unfulfillable.filter((row) => {
+      const snooze = snoozeByKey.get(`${row.sku}|${row.marketplaceId}`);
+      return !unfulfillableBannerHidden({
+        currentQty: row.unfulfillableQty,
+        snoozedUntil: snooze?.bannerSnoozedUntil,
+        snoozedQty: snooze?.bannerSnoozedQty,
+      });
+    });
+
     return {
       health,
       unfulfillable,
+      unfulfillableBanner,
       researching,
       stranded,
       expired,
@@ -224,6 +243,34 @@ export class StockAlertsService implements OnModuleInit {
       aged,
       expiring,
     };
+  }
+
+  /** Hide the dashboard banner for a week after a case is opened. It returns only if the unit is still unfulfillable. */
+  async snoozeUnfulfillableBanner(orgId: string) {
+    const slices = await this.loadInventorySlices(orgId);
+    const until = unfulfillableBannerSnoozeUntil();
+    const open = slices.filter((slice) => slice.unfulfillableQty > 0);
+    for (const slice of open) {
+      const subjectKey = `${slice.sku}|${slice.marketplaceId}`;
+      await this.prisma.stockAlertCursor.upsert({
+        where: {
+          orgId_kind_subjectKey: { orgId, kind: 'unfulfillable', subjectKey },
+        },
+        create: {
+          orgId,
+          kind: 'unfulfillable',
+          subjectKey,
+          lastQty: slice.unfulfillableQty,
+          bannerSnoozedUntil: until,
+          bannerSnoozedQty: slice.unfulfillableQty,
+        },
+        update: {
+          bannerSnoozedUntil: until,
+          bannerSnoozedQty: slice.unfulfillableQty,
+        },
+      });
+    }
+    return { snoozed: open.length, until: until.toISOString() };
   }
 
   async noteSpApiResult(orgId: string | null | undefined, status: number, rawMessage: string): Promise<void> {
