@@ -117,7 +117,15 @@ function HomeInner() {
   const [summary, setSummary] = useState<AccountSummary | null>(null);
   const [stockAlertSummary, setStockAlertSummary] = useState<{
     health?: { bannerActive?: boolean; bannerReason?: string | null };
-    unfulfillable?: Array<{ sku: string }>;
+    unfulfillable?: Array<{
+      sku: string;
+      asin?: string | null;
+      title?: string | null;
+      imageUrl?: string | null;
+      marketplaceId?: string;
+      unfulfillableQty?: number;
+      reason?: string | null;
+    }>;
   } | null>(null);
   const [orderRowsForRings, setOrderRowsForRings] = useState<RecentOrderRow[]>(
     [],
@@ -1078,14 +1086,49 @@ function HomeInner() {
           </div>
         ) : null}
         {(stockAlertSummary?.unfulfillable?.length ?? 0) > 0 ? (
-          <div className="rounded-xl border border-red-400 bg-red-50 px-4 py-3 text-sm text-red-800">
-            {stockAlertSummary!.unfulfillable!.length} SKU
-            {stockAlertSummary!.unfulfillable!.length === 1 ? " has" : "s have"}{" "}
-            unfulfillable stock.{" "}
-            <Link href="/stock-problems" className="font-medium underline">
-              Review unfulfillable SKUs
-            </Link>
-            . Create a removal order or check reimbursement in Seller Central.
+          <div className="rounded-xl border border-red-400 bg-red-50 px-4 py-3 text-sm text-red-900">
+            <p className="font-semibold">
+              {stockAlertSummary!.unfulfillable!.length === 1
+                ? "This product has stock Amazon cannot sell"
+                : `${stockAlertSummary!.unfulfillable!.length} products have stock Amazon cannot sell`}
+            </p>
+            <ul className="mt-2 flex flex-col gap-2">
+              {stockAlertSummary!.unfulfillable!.map((row) => {
+                const qty = Math.max(0, row.unfulfillableQty ?? 0);
+                return (
+                  <li key={`${row.sku}-${row.marketplaceId ?? ""}`} className="flex items-center gap-3">
+                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-white ring-1 ring-red-200">
+                      {row.imageUrl ? (
+                        <img
+                          src={row.imageUrl}
+                          alt={row.title || row.sku}
+                          className="h-full w-full object-contain"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] leading-tight text-red-400">
+                          {row.sku}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{row.title || row.sku}</p>
+                      <p className="text-red-800">
+                        {row.sku}
+                        {qty > 0 ? ` · ${qty} unfulfillable` : ""}
+                        {row.reason ? ` · ${row.reason}` : ""}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-2 text-red-800">
+              <Link href="/stock-problems" className="font-medium underline">
+                See the details
+              </Link>
+              . Create a removal order, or check reimbursement, in Seller Central.
+            </p>
           </div>
         ) : null}
 

@@ -15,6 +15,7 @@ type Summary = {
     sku: string;
     asin: string | null;
     title: string | null;
+    imageUrl?: string | null;
     marketplaceId: string;
     unfulfillableQty: number;
     reason: string | null;
@@ -93,13 +94,29 @@ export default function StockProblemsPage() {
           ) : (
             <ul className="space-y-2 text-sm">
               {data!.unfulfillable!.map((row) => (
-                <li key={`${row.sku}-${row.marketplaceId}`}>
-                  <strong>{row.title || row.sku}</strong> ({row.sku}
-                  {row.asin ? ` / ${row.asin}` : ""}) {row.marketplaceId}: {row.unfulfillableQty}{" "}
-                  unfulfillable
-                  {row.reason ? ` — ${row.reason}` : ""}
-                  {row.stockCostAtRisk != null ? ` · cost £${row.stockCostAtRisk}` : ""}
-                  {row.resaleValueAtRisk != null ? ` · resale £${row.resaleValueAtRisk}` : ""}
+                <li key={`${row.sku}-${row.marketplaceId}`} className="flex items-center gap-3">
+                  <div className="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-[var(--surface)] ring-1 ring-[var(--surface-border)]">
+                    {row.imageUrl ? (
+                      <img
+                        src={row.imageUrl}
+                        alt={row.title || row.sku}
+                        className="h-full w-full object-contain"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] leading-tight text-[var(--muted-foreground)]">
+                        {row.sku}
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <strong>{row.title || row.sku}</strong> ({row.sku}
+                    {row.asin ? ` / ${row.asin}` : ""}) {row.marketplaceId}: {row.unfulfillableQty}{" "}
+                    unfulfillable
+                    {row.reason ? ` — ${row.reason}` : ""}
+                    {row.stockCostAtRisk != null ? ` · cost £${row.stockCostAtRisk}` : ""}
+                    {row.resaleValueAtRisk != null ? ` · resale £${row.resaleValueAtRisk}` : ""}
+                  </div>
                 </li>
               ))}
             </ul>
