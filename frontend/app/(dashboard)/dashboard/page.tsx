@@ -1144,42 +1144,41 @@ function HomeInner() {
           </div>
         ) : null}
         {unfulfillableBannerRows.length > 0 ? (
-          <div className="rounded-lg border border-red-400 bg-red-50 px-3 py-2 text-xs text-red-900">
-            <ul className="flex flex-col gap-1.5">
-              {unfulfillableBannerRows.map((row) => {
-                const qty = Math.max(0, row.unfulfillableQty ?? 0);
-                const shortTitle = (row.title || row.sku).split(" - ")[0];
-                return (
-                  <li key={`${row.sku}-${row.marketplaceId ?? ""}`} className="flex items-center gap-2">
-                    <div className="h-8 w-8 shrink-0 overflow-hidden rounded bg-white ring-1 ring-red-200">
-                      {row.imageUrl ? (
-                        <img
-                          src={row.imageUrl}
-                          alt={row.title || row.sku}
-                          className="h-full w-full object-contain"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-[9px] text-red-400">
-                          {row.sku.slice(0, 4)}
-                        </div>
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate font-medium" title={row.title || row.sku}>
-                        {shortTitle}
-                      </p>
-                      <p className="truncate text-red-800">
-                        {row.sku}
-                        {qty > 0 ? ` · ${qty} unfulfillable` : ""}
-                        {row.reason ? ` · ${row.reason}` : ""}
-                      </p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="mt-1 text-red-800">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-red-400 bg-red-50 px-2.5 py-1.5 text-xs text-red-900">
+            {unfulfillableBannerRows.map((row) => {
+              const qty = Math.max(0, row.unfulfillableQty ?? 0);
+              const shortTitle = (row.title || row.sku).split(" - ")[0];
+              return (
+                <div
+                  key={`${row.sku}-${row.marketplaceId ?? ""}`}
+                  className="flex min-w-0 items-center gap-2"
+                >
+                  <div className="h-6 w-6 shrink-0 overflow-hidden rounded bg-white ring-1 ring-red-200">
+                    {row.imageUrl ? (
+                      <img
+                        src={row.imageUrl}
+                        alt={row.title || row.sku}
+                        className="h-full w-full object-contain"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[8px] text-red-400">
+                        {row.sku.slice(0, 4)}
+                      </div>
+                    )}
+                  </div>
+                  <p className="min-w-0 truncate font-medium" title={row.title || row.sku}>
+                    {shortTitle}
+                  </p>
+                  <p className="shrink-0 text-red-800">
+                    {row.sku}
+                    {qty > 0 ? ` · ${qty} unfulfillable` : ""}
+                    {row.reason ? ` · ${row.reason}` : ""}
+                  </p>
+                </div>
+              );
+            })}
+            <span className="shrink-0 text-red-800">
               <Link href="/stock-problems" className="font-medium underline">
                 See details
               </Link>
@@ -1205,7 +1204,7 @@ function HomeInner() {
               >
                 Case opened
               </button>
-            </p>
+            </span>
           </div>
         ) : null}
 
