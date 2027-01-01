@@ -394,7 +394,8 @@ export class StockAlertsService implements OnModuleInit {
         const short = Math.max(0, line.quantityShipped - line.quantityReceived);
         const unsellable = line.quantityDamaged;
         const closedShort = CLOSED_STATUSES.includes(status) && short > 0;
-        const problemQty = (late ? line.quantityShipped : 0) + (closedShort || unsellable > 0 ? short + unsellable : 0);
+        const missing = short > 0 || unsellable > 0;
+        const problemQty = (late && missing ? Math.max(short, 1) : 0) + (closedShort || unsellable > 0 ? short + unsellable : 0);
         const subject = `${shipment.shipmentId}|${line.sellerSku}`;
         const body = late
           ? `${shipment.shipmentId} ${line.sellerSku} still ${status} more than 10 days after expected arrival.`
@@ -403,7 +404,7 @@ export class StockAlertsService implements OnModuleInit {
           orgId,
           kind: 'inbound',
           subjectKey: subject,
-          qty: late || closedShort || unsellable > 0 ? Math.max(problemQty, 1) : 0,
+          qty: missing && (late || closedShort || unsellable > 0) ? Math.max(problemQty, 1) : 0,
           title: 'Inbound shipment problem',
           body,
           url: '/shipments',
@@ -998,7 +999,9 @@ export class StockAlertsService implements OnModuleInit {
       for (const line of shipment.itemLines) {
         const short = line.quantityReceived < line.quantityShipped;
         const closedShort = CLOSED_STATUSES.includes(status) && short;
-        if (!late && !closedShort && line.quantityDamaged <= 0) continue;
+        const damaged = line.quantityDamaged > 0;
+        if (!short && !damaged) continue;
+        if (!late && !closedShort && !damaged) continue;
         out.push({
           shipmentId: shipment.shipmentId,
           sku: line.sellerSku,
