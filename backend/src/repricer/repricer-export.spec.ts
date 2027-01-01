@@ -370,8 +370,17 @@ describe('RepricerService.exportForApiKey', () => {
     for (const m of methods) {
       expect(m).toMatch(/\.(findMany|findUnique|findFirst|count|groupBy)$/);
     }
+    const userScoped = new Set([
+      'inventoryByMarketplace',
+      'sellerAccount',
+      'fbaInventoryPlanningRow',
+      'fbaCustomerReturn',
+      'shipment',
+    ]);
     for (const c of calls) {
       if (c.model === 'organization') expect(c.args.where.id).toBe(ORG);
+      else if (c.model === 'orgAmazonHealth') expect(c.args.where.orgId).toBe(ORG);
+      else if (userScoped.has(c.model)) expect(c.args.where.userId.in).toEqual([USER]);
       else expect(c.args.where.orgId).toBe(ORG);
     }
     const sel = calls.find(
@@ -389,6 +398,13 @@ describe('RepricerService.exportForApiKey', () => {
     expect(out.skus[0].smart.enabled).toBe(false);
     expect(out.skus[0].smart.previousRuleSetId).toBeNull();
     expect(out.skus[0].smart.snapshot).toBeNull();
+    expect(out.health).toEqual({
+      ordersLastSyncedAt: null,
+      lastSpApiError: null,
+      lastSuccessfulPricePushAt: null,
+    });
+    expect(out.skus[0].stock!.unfulfillableQty).toBe(0);
+    expect(out.stockProblems.unfulfillableQty).toBe(0);
     expect(out.skus[0].bounds.protectedFloor).toEqual(expect.any(Number));
     expect(out.ruleLibrary.presets[0].minProfitBuffer).toBeNull();
   });
@@ -442,6 +458,40 @@ describe('RepricerService.exportForApiKey', () => {
     expect(s.lastPriceChange!.nextPrice).toBe(29);
     expect(s.stock!.availableQty).toBe(5);
     expect(s.cogs).toBe(19.9);
+  });
+
+  it('includes unfulfillable qty and sanitised health without secrets', async () => {
+    const p = product();
+    const { out } = await exportFor([selectedRow(p)], {
+      'inventoryByMarketplace.findMany': () => [
+        {
+          productId: p.id,
+          unfulfillableQty: 2,
+          researchingQty: 1,
+          expiredQty: 0,
+          fulfillableQty: 3,
+          warehouseDamagedQty: 1,
+          listingStatus: 'BUYABLE',
+          listingHasOffer: true,
+          rawJson: {
+            inventoryDetails: {
+              unfulfillableQuantity: { customerDamagedQuantity: 2 },
+            },
+          },
+        },
+      ],
+      'orgAmazonHealth.findUnique': () => ({
+        lastSpApiError: 'The LWA secret token you provided has expired.',
+        lastSpApiErrorAt: new Date('2027-01-01T02:11:00Z'),
+        lastSuccessfulPricePushAt: null,
+        ordersLastSyncedAt: new Date('2026-12-31T02:00:00Z'),
+      }),
+    });
+    expect(out.skus[0].stock!.unfulfillableQty).toBe(2);
+    expect(out.skus[0].stock!.unfulfillableReason).toMatch(/customer damaged 2/);
+    expect(out.health.lastSpApiError?.message).toMatch(/LWA secret token/);
+    expect(JSON.stringify(out)).not.toContain('super-secret-key');
+    expect(out.readOnly).toBe(true);
   });
 
   it('flags missing / suspicious COGS like the engine', async () => {

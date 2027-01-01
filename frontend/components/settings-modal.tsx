@@ -118,6 +118,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [alertPrefs, setAlertPrefs] = useState<Record<string, boolean> | null>(null);
 
   const loadVat = useCallback(async () => {
     setVatLoading(true);
@@ -183,6 +184,23 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       void loadAmazonAccount();
     }
   }, [open, openSection, loadAmazonAccount]);
+
+  useEffect(() => {
+    if (!(open && openSection === "notifications")) return;
+    void (async () => {
+      try {
+        const token = await getToken({ template: "backend" });
+        if (!token) return;
+        const res = await fetch(`${BASE_URL}/api/stock-alerts/preferences`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        setAlertPrefs((await res.json()) as Record<string, boolean>);
+      } catch {
+        // Keep defaults if preferences cannot be loaded.
+      }
+    })();
+  }, [open, openSection, getToken]);
 
   const loadSubscription = useCallback(async () => {
     setSubscriptionPlan("loading");
@@ -704,10 +722,51 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             {openSection === "notifications" && (
               <div className="border-t border-[var(--surface-border)] px-4 pb-4 pt-2 space-y-3">
                 <p className="text-sm text-[var(--muted-foreground)]">
-                  Get a phone alert on new sales, low stock (1 left), and delayed FBA
-                  shipments. On iPhone you must open SellerBunker from the Home Screen
+                  Get a phone alert on new sales, low stock (1 left), delayed FBA
+                  shipments, and stock problems. On iPhone you must open SellerBunker from the Home Screen
                   icon.
                 </p>
+                {alertPrefs ? (
+                  <div className="space-y-2">
+                    {(
+                      [
+                        ["unfulfillableStock", "Unfulfillable stock"],
+                        ["researchingStock", "Researching inventory"],
+                        ["inboundShipment", "Inbound shipment problems"],
+                        ["strandedListing", "Stranded or suppressed listings"],
+                        ["unsellableReturn", "Unsellable customer returns"],
+                        ["expiringStock", "Expiring or expired stock"],
+                        ["agedInventory", "Aged inventory surcharge"],
+                        ["lostDamagedReimbursement", "Lost or damaged without reimbursement"],
+                        ["amazonHealth", "Amazon connection / sync health"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex items-center justify-between gap-3 text-sm text-[var(--foreground)]">
+                        <span>{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={alertPrefs[key] !== false}
+                          onChange={(e) => {
+                            const next = { ...alertPrefs, [key]: e.target.checked };
+                            setAlertPrefs(next);
+                            void (async () => {
+                              const token = await getToken({ template: "backend" });
+                              if (!token) return;
+                              await fetch(`${BASE_URL}/api/stock-alerts/preferences`, {
+                                method: "PATCH",
+                                headers: {
+                                  Authorization: `Bearer ${token}`,
+                                  "Content-Type": "application/json",
+                                },
+                                body: JSON.stringify({ [key]: e.target.checked }),
+                              });
+                            })();
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
                 {pushMessage ? (
                   <p className="text-sm text-[var(--foreground)]">{pushMessage}</p>
                 ) : null}

@@ -42,6 +42,8 @@ model User {
   pushAlerts        PushAlert[]
   reminders         Reminder[]
   fbaReimbursements FbaReimbursement[]
+  fbaCustomerReturns FbaCustomerReturn[]
+  fbaInventoryPlanningRows FbaInventoryPlanningRow[]
 
   @@map("users")
 }
@@ -177,6 +179,9 @@ model Organization {
   members                OrganizationMembership[]
   usersWithActiveOrg     User[]                   @relation("ActiveOrg")
   pushSubscriptions      PushSubscription[]
+  notificationPreference OrgNotificationPreference?
+  amazonHealth           OrgAmazonHealth?
+  stockAlertCursors      StockAlertCursor[]
 
   @@map("organizations")
 }
@@ -467,6 +472,12 @@ model InventoryByMarketplace {
   inboundReceivingQty Int @default(0) @map("inbound_receiving_qty")
   warehouseDamagedQty  Int @default(0) @map("warehouse_damaged_qty")
   expiredQty          Int @default(0) @map("expired_qty")
+  customerDamagedQty  Int @default(0) @map("customer_damaged_qty")
+  carrierDamagedQty   Int @default(0) @map("carrier_damaged_qty")
+  defectiveQty        Int @default(0) @map("defective_qty")
+  distributorDamagedQty Int @default(0) @map("distributor_damaged_qty")
+  listingStatus       String? @map("listing_status")
+  listingHasOffer     Boolean? @map("listing_has_offer")
 
   currentQty Int @default(0) @map("current_qty")
 
@@ -786,4 +797,106 @@ model RepricerLog {
   @@index([orgId, createdAt])
   @@index([orgId, productId])
   @@map("repricer_logs")
+}
+
+/// Per-org notification toggles. Missing row means every stock/health alert is on.
+model OrgNotificationPreference {
+  orgId                      String   @id @map("org_id")
+  unfulfillableStock         Boolean  @default(true) @map("unfulfillable_stock")
+  researchingStock           Boolean  @default(true) @map("researching_stock")
+  inboundShipment            Boolean  @default(true) @map("inbound_shipment")
+  strandedListing            Boolean  @default(true) @map("stranded_listing")
+  unsellableReturn           Boolean  @default(true) @map("unsellable_return")
+  expiringStock              Boolean  @default(true) @map("expiring_stock")
+  agedInventory              Boolean  @default(true) @map("aged_inventory")
+  lostDamagedReimbursement   Boolean  @default(true) @map("lost_damaged_reimbursement")
+  amazonHealth               Boolean  @default(true) @map("amazon_health")
+  updatedAt                  DateTime @updatedAt @map("updated_at")
+  org                        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("org_notification_preferences")
+}
+
+/// Last observed stock-problem counts so alerts fire only when a count increases.
+model StockAlertCursor {
+  id               String    @id @default(uuid())
+  orgId            String    @map("org_id")
+  kind             String
+  subjectKey       String    @map("subject_key")
+  lastQty          Int       @default(0) @map("last_qty")
+  lastAlertedQty   Int       @default(0) @map("last_alerted_qty")
+  firstOpenAt      DateTime? @map("first_open_at")
+  lastAlertAt      DateTime? @map("last_alert_at")
+  reminder7SentAt  DateTime? @map("reminder7_sent_at")
+  reminder30SentAt DateTime? @map("reminder30_sent_at")
+  resolvedAt       DateTime? @map("resolved_at")
+  payload          Json?
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, kind, subjectKey])
+  @@index([orgId, kind])
+  @@map("stock_alert_cursors")
+}
+
+/// Org-scoped Amazon connection / sync health. Error text is sanitised (no secrets).
+model OrgAmazonHealth {
+  orgId                     String    @id @map("org_id")
+  lastSpApiError            String?   @map("last_sp_api_error")
+  lastSpApiErrorAt          DateTime? @map("last_sp_api_error_at")
+  lastSpApiErrorStatus      Int?      @map("last_sp_api_error_status")
+  lastSuccessfulSpApiAt     DateTime? @map("last_successful_sp_api_at")
+  lastSuccessfulPricePushAt DateTime? @map("last_successful_price_push_at")
+  pricePushFailingSince     DateTime? @map("price_push_failing_since")
+  ordersLastSyncedAt        DateTime? @map("orders_last_synced_at")
+  bannerActive              Boolean   @default(false) @map("banner_active")
+  bannerReason              String?   @map("banner_reason")
+  lastHealthAlertAt         DateTime? @map("last_health_alert_at")
+  updatedAt                 DateTime  @updatedAt @map("updated_at")
+  org                       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("org_amazon_health")
+}
+
+/// FBA customer returns with unsellable dispositions. No buyer name, address, or comments.
+model FbaCustomerReturn {
+  id                    String    @id @default(uuid())
+  userId                String    @map("user_id")
+  returnKey             String    @map("return_key")
+  sku                   String    @default("")
+  asin                  String?
+  quantity              Int       @default(0)
+  disposition           String    @default("")
+  detailedDisposition   String    @default("") @map("detailed_disposition")
+  reason                String    @default("")
+  status                String    @default("")
+  returnDate            DateTime? @map("return_date")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, returnKey])
+  @@index([userId])
+  @@map("fba_customer_returns")
+}
+
+/// Snapshot from GET_FBA_INVENTORY_PLANNING_DATA (age buckets / optional expiry).
+model FbaInventoryPlanningRow {
+  id                 String    @id @default(uuid())
+  userId             String    @map("user_id")
+  sku                String
+  asin               String?
+  marketplaceId      String    @default("") @map("marketplace_id")
+  availableQty       Int       @default(0) @map("available_qty")
+  age91To180Qty      Int       @default(0) @map("age_91_to_180_qty")
+  age181To270Qty     Int       @default(0) @map("age_181_to_270_qty")
+  age271To365Qty     Int       @default(0) @map("age_271_to_365_qty")
+  age365PlusQty      Int       @default(0) @map("age_365_plus_qty")
+  expirationDate     DateTime? @map("expiration_date")
+  snapshotAt         DateTime  @default(now()) @map("snapshot_at")
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sku, marketplaceId])
+  @@index([userId])
+  @@map("fba_inventory_planning_rows")
 }

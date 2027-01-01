@@ -18,6 +18,7 @@ import { AffiliateModule } from './affiliate/affiliate.module';
 import { RepricerModule } from './repricer/repricer.module';
 import { PushModule } from './push/push.module';
 import { OrdersModule } from './orders/orders.module';
+import { StockAlertsModule } from './stock-alerts/stock-alerts.module';
 
 @Module({
   imports: [
@@ -55,6 +56,7 @@ import { OrdersModule } from './orders/orders.module';
     RepricerModule,
     PushModule,
     OrdersModule,
+    StockAlertsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

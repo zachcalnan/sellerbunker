@@ -1,6 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AmazonModule } from '../amazon/amazon.module';
+import { StockAlertsModule } from '../stock-alerts/stock-alerts.module';
 import { ClerkModule } from '../clerk/clerk.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { UsersModule } from '../users/users.module';
@@ -17,6 +18,7 @@ import { RepricerSyncService } from './repricer-sync.service';
     UsersModule,
     ClerkModule,
     forwardRef(() => AmazonModule),
+    forwardRef(() => StockAlertsModule),
     BullModule.registerQueue({ name: 'repricer' }),
   ],
   controllers: [RepricerController, RepricerApiKeyController],

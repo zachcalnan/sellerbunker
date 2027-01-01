@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
@@ -18,6 +18,18 @@ import {
   toggleSmartRule,
 } from './repricer-smart';
 import { AmazonService } from '../amazon/amazon.service';
+import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
+import {
+  formatUnfulfillableReasons,
+  parseUnfulfillableBreakdown,
+} from '../stock-alerts/unfulfillable-reason.util';
+import {
+  agedSurchargeQty,
+  approachingAgedQty,
+  expiringWithinDays,
+} from '../stock-alerts/stock-alert-reports.util';
+import { isUnsellableReturnDisposition } from '../stock-alerts/unfulfillable-reason.util';
+import { listingLooksStranded } from '../stock-alerts/listing-status.util';
 import {
   isListingsGetRetryableError,
   marketplaceIdToListingCurrency,
@@ -49,6 +61,9 @@ export class RepricerService {
     @Inject(forwardRef(() => AmazonService))
     private readonly amazonService: AmazonService,
     private readonly keepa: KeepaClient,
+    @Optional()
+    @Inject(forwardRef(() => StockAlertsService))
+    private readonly stockAlerts?: StockAlertsService,
   ) {}
 
   private async getOrgMemberUserIds(orgId: string): Promise<string[]> {
@@ -3818,6 +3833,7 @@ export class RepricerService {
                   p?.productType != null ? String(p.productType) : null,
                   { orgId, asin },
                 );
+                void this.stockAlerts?.notePricePush(orgId, true).catch(() => undefined);
                 const feeAbs =
                   feeAtPriceModel(Number(nextPrice)) ??
                   (fee != null && Number.isFinite(Number(fee)) ? Math.abs(Number(fee)) : null);
@@ -3846,6 +3862,7 @@ export class RepricerService {
               } catch (e) {
                 logKind = 'error';
                 message = `LIVE: Amazon price update failed: ${e instanceof Error ? e.message : String(e)}`;
+                void this.stockAlerts?.notePricePush(orgId, false).catch(() => undefined);
               }
             }
           } else {
@@ -4268,6 +4285,7 @@ export class RepricerService {
       .map((r: any) => String(r.product?.id ?? ''))
       .filter((id: string) => id.length > 0);
 
+    const memberUserIds = userIds.length ? userIds : ['__none__'];
     const [financesSnaps, latestLogs, latestChanges, snapshots] = productIds.length
       ? await Promise.all([
           this.amazonService.getLatestFinancesFeeSnapshotsForProducts(userIds, productIds),
@@ -4310,6 +4328,126 @@ export class RepricerService {
           }),
         ])
       : [new Map(), [], [], []];
+
+    const [mpRows, healthRow, sellerAccount, planningRows, returnRows, shipmentRows] = await Promise.all([
+      productIds.length
+        ? prisma.inventoryByMarketplace.findMany({
+            where: { userId: { in: memberUserIds }, productId: { in: productIds } },
+            select: {
+              productId: true,
+              unfulfillableQty: true,
+              researchingQty: true,
+              expiredQty: true,
+              fulfillableQty: true,
+              warehouseDamagedQty: true,
+              listingStatus: true,
+              listingHasOffer: true,
+              rawJson: true,
+            },
+          })
+        : Promise.resolve([]),
+      prisma.orgAmazonHealth.findUnique({
+        where: { orgId },
+        select: {
+          lastSpApiError: true,
+          lastSpApiErrorAt: true,
+          lastSuccessfulPricePushAt: true,
+          ordersLastSyncedAt: true,
+        },
+      }),
+      prisma.sellerAccount.findFirst({
+        where: { userId: { in: memberUserIds }, marketplace: 'amazon', isActive: true },
+        orderBy: { ordersLastSyncedAt: 'desc' },
+        select: { ordersLastSyncedAt: true },
+      }),
+      prisma.fbaInventoryPlanningRow.findMany({
+        where: { userId: { in: memberUserIds } },
+        select: {
+          sku: true,
+          availableQty: true,
+          age91To180Qty: true,
+          age181To270Qty: true,
+          age271To365Qty: true,
+          age365PlusQty: true,
+          expirationDate: true,
+        },
+      }),
+      prisma.fbaCustomerReturn.findMany({
+        where: { userId: { in: memberUserIds } },
+        select: { quantity: true, disposition: true, detailedDisposition: true },
+      }),
+      prisma.shipment.findMany({
+        where: { userId: { in: memberUserIds } },
+        select: {
+          shipmentStatus: true,
+          deliveryDate: true,
+          itemLines: {
+            select: { quantityShipped: true, quantityReceived: true, quantityDamaged: true },
+          },
+        },
+      }),
+    ]);
+
+    const stockByProduct = new Map<
+      string,
+      { unfulfillableQty: number; researchingQty: number; expiredQty: number; reason: string | null }
+    >();
+    let strandedListingCount = 0;
+    let lostDamagedQty = 0;
+    for (const row of mpRows ?? []) {
+      const breakdown = parseUnfulfillableBreakdown(row.rawJson);
+      const reason = formatUnfulfillableReasons(breakdown);
+      const prev = stockByProduct.get(String(row.productId)) ?? {
+        unfulfillableQty: 0,
+        researchingQty: 0,
+        expiredQty: 0,
+        reason: null,
+      };
+      prev.unfulfillableQty += Number(row.unfulfillableQty ?? 0);
+      prev.researchingQty += Number(row.researchingQty ?? 0);
+      prev.expiredQty += Number(row.expiredQty ?? 0);
+      if (!prev.reason && reason) prev.reason = reason;
+      stockByProduct.set(String(row.productId), prev);
+      if (
+        listingLooksStranded({
+          fulfillableQty: Number(row.fulfillableQty ?? 0),
+          listingStatus: row.listingStatus ?? null,
+          listingHasOffer: row.listingHasOffer ?? null,
+        })
+      ) {
+        strandedListingCount += 1;
+      }
+      lostDamagedQty += Number(row.researchingQty ?? 0) + Number(row.warehouseDamagedQty ?? 0);
+    }
+    const nowExport = new Date();
+    let agedInventoryQty = 0;
+    let expiringQty = 0;
+    for (const row of planningRows ?? []) {
+      agedInventoryQty += approachingAgedQty(row) + agedSurchargeQty(row);
+      if (expiringWithinDays(row.expirationDate, nowExport, 60)) {
+        expiringQty += Math.max(1, Number(row.availableQty ?? 0));
+      }
+    }
+    let unsellableReturnQty = 0;
+    for (const row of returnRows ?? []) {
+      if (isUnsellableReturnDisposition(row.detailedDisposition || row.disposition)) {
+        unsellableReturnQty += Number(row.quantity ?? 0);
+      }
+    }
+    let inboundProblemCount = 0;
+    for (const shipment of shipmentRows ?? []) {
+      const status = String(shipment.shipmentStatus ?? '').toUpperCase();
+      const late =
+        ['IN_TRANSIT', 'DELIVERED', 'CHECKED_IN', 'RECEIVING'].includes(status) &&
+        shipment.deliveryDate != null &&
+        nowExport.getTime() - new Date(shipment.deliveryDate).getTime() > 10 * 24 * 60 * 60 * 1000;
+      for (const line of shipment.itemLines ?? []) {
+        const closedShort =
+          ['CLOSED', 'CANCELLED', 'DELETED'].includes(status) &&
+          Number(line.quantityReceived ?? 0) < Number(line.quantityShipped ?? 0);
+        if (late || closedShort || Number(line.quantityDamaged ?? 0) > 0) inboundProblemCount += 1;
+      }
+    }
 
     const logByProduct = new Map<string, any>();
     for (const l of latestLogs ?? []) logByProduct.set(String(l.productId), l);
@@ -4429,6 +4567,10 @@ export class RepricerService {
               availableQty: toNumOrNull(inv.availableQty),
               inboundQty: toNumOrNull(inv.inboundQty),
               reservedQty: toNumOrNull(inv.reservedQty),
+              unfulfillableQty: stockByProduct.get(String(p.id))?.unfulfillableQty ?? 0,
+              unfulfillableReason: stockByProduct.get(String(p.id))?.reason ?? null,
+              researchingQty: stockByProduct.get(String(p.id))?.researchingQty ?? 0,
+              expiredQty: stockByProduct.get(String(p.id))?.expiredQty ?? 0,
             }
           : null,
         cogs: costRaw,
@@ -4527,6 +4669,24 @@ export class RepricerService {
         })),
       },
       page: { take, returned: skus.length, totalSelected, nextCursor },
+      health: {
+        ordersLastSyncedAt: sellerAccount?.ordersLastSyncedAt ?? healthRow?.ordersLastSyncedAt ?? null,
+        lastSpApiError: healthRow?.lastSpApiError
+          ? { message: healthRow.lastSpApiError, at: healthRow.lastSpApiErrorAt }
+          : null,
+        lastSuccessfulPricePushAt: healthRow?.lastSuccessfulPricePushAt ?? null,
+      },
+      stockProblems: {
+        unfulfillableQty: [...stockByProduct.values()].reduce((n, r) => n + r.unfulfillableQty, 0),
+        researchingQty: [...stockByProduct.values()].reduce((n, r) => n + r.researchingQty, 0),
+        inboundProblemCount,
+        strandedListingCount,
+        unsellableReturnQty,
+        expiringQty,
+        expiredQty: [...stockByProduct.values()].reduce((n, r) => n + r.expiredQty, 0),
+        agedInventoryQty,
+        lostDamagedQty,
+      },
       skus,
     };
   }

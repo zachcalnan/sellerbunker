@@ -115,6 +115,10 @@ function HomeInner() {
   const [trendCustomStart, setTrendCustomStart] = useState<string>("");
   const [trendCustomEnd, setTrendCustomEnd] = useState<string>("");
   const [summary, setSummary] = useState<AccountSummary | null>(null);
+  const [stockAlertSummary, setStockAlertSummary] = useState<{
+    health?: { bannerActive?: boolean; bannerReason?: string | null };
+    unfulfillable?: Array<{ sku: string }>;
+  } | null>(null);
   const [orderRowsForRings, setOrderRowsForRings] = useState<RecentOrderRow[]>(
     [],
   );
@@ -235,6 +239,34 @@ function HomeInner() {
     };
     void run();
   }, [isSignedIn, hasSubscriptionAccess, getToken, baseUrl]);
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let cancelled = false;
+    const loadAlerts = async () => {
+      try {
+        const token = await getToken({ template: "backend" });
+        if (!token) return;
+        const url = new URL(`${baseUrl}/api/stock-alerts/summary`);
+        if (devImpersonate) url.searchParams.set("impersonate", devImpersonate);
+        const res = await fetch(url.toString(), {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...getDevImpersonationHeaders(devImpersonate),
+          },
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (!cancelled) setStockAlertSummary(body);
+      } catch {
+        // Banner is advisory; dashboard still loads if alerts fail.
+      }
+    };
+    void loadAlerts();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, getToken, baseUrl, devImpersonate]);
   const dismissAmazonConnectThankYou = () => {
     try {
       localStorage.setItem("sellerbunker_amazon_connect_thanks_seen", "1");
@@ -1038,6 +1070,24 @@ function HomeInner() {
         </div>
       )}
       <main className="flex min-h-screen w-full flex-col gap-6 px-4 pt-2 pb-6">
+
+        {stockAlertSummary?.health?.bannerActive ? (
+          <div className="rounded-xl border border-red-400 bg-red-50 px-4 py-3 text-sm text-red-800">
+            {stockAlertSummary.health.bannerReason ??
+              "Prices and orders aren't updating."}
+          </div>
+        ) : null}
+        {(stockAlertSummary?.unfulfillable?.length ?? 0) > 0 ? (
+          <div className="rounded-xl border border-red-400 bg-red-50 px-4 py-3 text-sm text-red-800">
+            {stockAlertSummary!.unfulfillable!.length} SKU
+            {stockAlertSummary!.unfulfillable!.length === 1 ? " has" : "s have"}{" "}
+            unfulfillable stock.{" "}
+            <Link href="/stock-problems" className="font-medium underline">
+              Review unfulfillable SKUs
+            </Link>
+            . Create a removal order or check reimbursement in Seller Central.
+          </div>
+        ) : null}
 
         {loading && (
           <div className="rounded-xl border border-[var(--surface-border)] bg-transparent px-4 py-3 text-xs text-[var(--muted-foreground)]">

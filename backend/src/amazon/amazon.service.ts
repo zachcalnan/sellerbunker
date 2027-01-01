@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -33,6 +34,9 @@ import {
   type StageSalePriceMergeState,
 } from './stock-cost-sheet.util';
 import { StockCostSheetReadService } from './stock-cost-sheet-read.service';
+import { StockAlertsService } from '../stock-alerts/stock-alerts.service';
+import { parseUnfulfillableBreakdown } from '../stock-alerts/unfulfillable-reason.util';
+import { parseListingOfferState } from '../stock-alerts/listing-status.util';
 import { RedisService } from '../redis/redis.service';
 import type { IngestSupplierOrderDto } from './dto/ingest-supplier-order.dto';
 import { UsersService } from '../users/users.service';
@@ -198,6 +202,9 @@ export class AmazonService {
     private readonly pushService: PushService,
     private readonly stockCostSheetRead: StockCostSheetReadService,
     private readonly redis: RedisService,
+    @Optional()
+    @Inject(forwardRef(() => StockAlertsService))
+    private readonly stockAlerts?: StockAlertsService,
   ) {}
 
   private async resolveOrgIdForUser(userId: string): Promise<string | null> {
@@ -2694,7 +2701,7 @@ export class AmazonService {
         'Amazon credentials are incomplete. Please relink your Amazon account.',
       );
     }
-    return resolved;
+    return { ...resolved, orgId };
   }
 
   /**
@@ -2736,7 +2743,7 @@ export class AmazonService {
       account.sellerId != null && String(account.sellerId).trim()
         ? String(account.sellerId).trim()
         : null;
-    return { credentials, sellerId };
+    return { credentials: { ...credentials, orgId }, sellerId };
   }
 
   async getAmazonConnectionDebug(orgId: string, preferredUserId: string) {
@@ -2865,7 +2872,8 @@ export class AmazonService {
       );
     }
 
-    return resolved;
+    const orgId = await this.resolveOrgIdForUser(userId);
+    return orgId ? { ...resolved, orgId } : resolved;
   }
 
   async getAccountSummary(
@@ -15172,6 +15180,14 @@ export class AmazonService {
       );
     }
 
+    void this.stockAlerts?.evaluateAfterShipmentSync(orgId).catch((e) => {
+      this.logger.warn(
+        `[syncShipments] stock alerts failed for org ${orgId}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+    });
+
     return { synced, errors, rawResponses };
   }
 
@@ -15511,6 +15527,10 @@ export class AmazonService {
     inboundReceivingQty: number;
     warehouseDamagedQty: number;
     expiredQty: number;
+    customerDamagedQty: number;
+    carrierDamagedQty: number;
+    defectiveQty: number;
+    distributorDamagedQty: number;
     raw: any;
   }
 >();
@@ -15570,6 +15590,10 @@ const ingestInventorySummary = (
       inboundReceivingQty: 0,
       warehouseDamagedQty: 0,
       expiredQty: 0,
+      customerDamagedQty: 0,
+      carrierDamagedQty: 0,
+      defectiveQty: 0,
+      distributorDamagedQty: 0,
       raw: null as any,
     };
 
@@ -15592,6 +15616,17 @@ const ingestInventorySummary = (
     existing.warehouseDamagedQty =
       uq?.warehouseDamagedQuantity ?? uq?.WarehouseDamagedQuantity ?? 0;
     existing.expiredQty = uq?.expiredQuantity ?? uq?.ExpiredQuantity ?? 0;
+    const unfulfillableBreakdown = parseUnfulfillableBreakdown(s);
+    existing.customerDamagedQty = unfulfillableBreakdown.customerDamaged;
+    existing.carrierDamagedQty = unfulfillableBreakdown.carrierDamaged;
+    existing.defectiveQty = unfulfillableBreakdown.defective;
+    existing.distributorDamagedQty = unfulfillableBreakdown.distributorDamaged;
+    if (!existing.warehouseDamagedQty) {
+      existing.warehouseDamagedQty = unfulfillableBreakdown.warehouseDamaged;
+    }
+    if (!existing.expiredQty) {
+      existing.expiredQty = unfulfillableBreakdown.expired;
+    }
     if (s?.asin != null || s?.ASIN != null) {
       existing.asin = (s?.asin ?? s?.ASIN ?? null) as string | null;
     }
@@ -15947,6 +15982,10 @@ try {
       inboundReceivingQty: row.inboundReceivingQty ?? 0,
       warehouseDamagedQty: row.warehouseDamagedQty ?? 0,
       expiredQty: row.expiredQty ?? 0,
+      customerDamagedQty: row.customerDamagedQty ?? 0,
+      carrierDamagedQty: row.carrierDamagedQty ?? 0,
+      defectiveQty: row.defectiveQty ?? 0,
+      distributorDamagedQty: row.distributorDamagedQty ?? 0,
       rawJson: row.raw ?? row,
     };
 
@@ -16111,9 +16150,17 @@ try {
     );
   }
 
-  await this.prisma.organization.update({
+    await this.prisma.organization.update({
     where: { id: orgId },
     data: { lastFbaInventorySyncAt: now },
+  });
+
+  void this.stockAlerts?.evaluateAfterInventorySync(orgId).catch((e) => {
+    this.logger.warn(
+      `[syncFbaInventory] stock alerts failed for org ${orgId}: ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
   });
 
   try {
@@ -16347,6 +16394,7 @@ try {
               if (parsed != null && parsed > 0) {
                 currentListedPriceToSave = parsed;
               }
+              await this.persistListingOfferState(product.id, marketplaceId, listingRes);
             } catch {
               // keep existing
             }
@@ -16620,6 +16668,7 @@ try {
             );
             const parsed = this.parseListingsItemPrice(listingRes as any);
             if (parsed != null && parsed > 0) currentListedPriceToSave = parsed;
+            await this.persistListingOfferState(product.id, marketplaceId, listingRes);
           } catch {
             // Listings API may 403/404 for some SKUs; keep existing currentListedPrice if fetch fails
           }
@@ -16872,6 +16921,7 @@ try {
                 ['summaries', 'offers', 'attributes'],
               );
               const parsed = this.parseListingsItemPrice(listingRes as any);
+              await this.persistListingOfferState(product.id, mid, listingRes);
               if (parsed != null && parsed > 0) {
                 await this.prisma.product.update({
                   where: { id: product.id },
@@ -17300,6 +17350,25 @@ try {
       rawAddonMag: fbaAddonMag,
       rawTaxMag: fbaTaxMag,
     };
+  }
+
+  private async persistListingOfferState(
+    productId: string,
+    marketplaceId: string,
+    listingRes: unknown,
+  ): Promise<void> {
+    const state = parseListingOfferState(listingRes);
+    try {
+      await this.prisma.inventoryByMarketplace.updateMany({
+        where: { productId, marketplaceId },
+        data: {
+          listingStatus: state.status,
+          listingHasOffer: state.hasOffer,
+        },
+      });
+    } catch {
+      // Listing status is advisory for stranded alerts; never fail a price/fee refresh.
+    }
   }
 
   /** Parse current listing price from Listings Items API getListingsItem response (for pre-sale fee estimate). */

@@ -27,6 +27,8 @@ import { KeepaClient } from './keepa.client';
 import { DealCheckService } from './deal-check.service';
 import { FbaReimbursementSyncScheduler } from './fba-reimbursement-sync.scheduler';
 import { LwaSecretAlertService } from './lwa-secret-alert.service';
+import { SpApiHealthSink } from './sp-api-health.sink';
+import { StockAlertsModule } from '../stock-alerts/stock-alerts.module';
 
 @Module({
   imports: [
@@ -35,6 +37,7 @@ import { LwaSecretAlertService } from './lwa-secret-alert.service';
     ClerkModule,
     UsersModule,
     forwardRef(() => RepricerModule),
+    forwardRef(() => StockAlertsModule),
     PushModule,
     BullModule.registerQueue(
       { name: 'amazon-sync' },
@@ -47,6 +50,7 @@ import { LwaSecretAlertService } from './lwa-secret-alert.service';
     AmazonService,
     AmazonSpApiClient,
     LwaSecretAlertService,
+    SpApiHealthSink,
     AmazonSyncService,
     AmazonSyncProcessor,
     AmazonOrdersHotSyncProcessor,
@@ -68,6 +72,7 @@ import { LwaSecretAlertService } from './lwa-secret-alert.service';
   exports: [
     AmazonService,
     AmazonSpApiClient,
+    SpApiHealthSink,
     AmazonSyncService,
     PurchaseSheetOrderWriteService,
     PurchaseSheetCheckoutAddressService,

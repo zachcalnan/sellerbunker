@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { LwaSecretAlertService } from './lwa-secret-alert.service';
+import { SpApiHealthSink } from './sp-api-health.sink';
 import * as https from 'https';
 import * as crypto from 'crypto';
 import * as zlib from 'zlib';
@@ -15,6 +16,8 @@ export interface SpApiCredentials {
   awsAccessKeyId: string;
   awsSecretAccessKey: string;
   awsRoleArn?: string;
+  /** Org that owns this seller connection. Used only to record health; never sent to Amazon. */
+  orgId?: string;
 }
 
 /**
@@ -32,6 +35,7 @@ export class AmazonSpApiClient {
   constructor(
     private readonly configService: ConfigService,
     @Optional() private readonly lwaSecretAlert?: LwaSecretAlertService,
+    @Optional() private readonly healthSink?: SpApiHealthSink,
   ) {
     const flag = (this.configService.get<string>('SPAPI_USE_SANDBOX') ?? '').toLowerCase();
     this.useSandbox = ['1', 'true', 'yes'].includes(flag);
@@ -933,6 +937,11 @@ export class AmazonSpApiClient {
     if (response.statusCode !== 200) {
       const message = `LWA token request failed: ${response.statusCode} ${response.body}`;
       this.lwaSecretAlert?.noteFailure(message);
+      this.healthSink?.note(
+        credentials.orgId,
+        response.statusCode === 403 ? 403 : 401,
+        message,
+      );
       throw new Error(message);
     }
 
@@ -1090,6 +1099,7 @@ export class AmazonSpApiClient {
 
     if (!response.body) {
       this.lwaSecretAlert?.noteSuccess();
+      this.healthSink?.note(credentials.orgId, 200, '');
       return null;
     }
 
@@ -1126,10 +1136,12 @@ export class AmazonSpApiClient {
       }
       const message = `SP-API request failed: ${options.method} ${options.path} (${response.statusCode}) ${response.body}`;
       this.lwaSecretAlert?.noteFailure(message);
+      this.healthSink?.note(credentials.orgId, response.statusCode, message);
       throw new Error(message);
     }
 
     this.lwaSecretAlert?.noteSuccess();
+    this.healthSink?.note(credentials.orgId, response.statusCode, '');
     try {
       return JSON.parse(response.body);
     } catch {
