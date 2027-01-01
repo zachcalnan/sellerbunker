@@ -463,6 +463,7 @@ export default function RepricerPage() {
   }>({ presets: [], activePresetId: null });
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [summaryFocus, setSummaryFocus] = useState<SummaryFocus | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
 
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
@@ -1669,9 +1670,6 @@ export default function RepricerPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold">Repricer</h1>
-            <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-              &nbsp;
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1695,11 +1693,90 @@ export default function RepricerPage() {
           to free a slot.
         </p>
 
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
-          <h2 className="text-sm font-semibold text-[var(--foreground)]">
-            Saved pricing rules
-          </h2>
+          <div className="flex items-end justify-between gap-3">
+            <h2 className="text-sm font-semibold text-[var(--foreground)]">Right now</h2>
+            <div className="text-right">
+              <div className="text-2xl font-semibold tabular-nums leading-none">
+                {runSummary?.asins ?? "—"}
+              </div>
+              <div className="mt-1 text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">
+                ASINs on a rule
+              </div>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+            {(
+              [
+                ["SKUs where I hold the buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
+                ["SKUs matching the lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
+                ["SKUs at my minimum rule", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
+                ["In-stock SKUs waiting for a price rise", "waitingForBounce", runSummary?.waitingForBounce, "text-[var(--foreground)]"],
+              ] as const
+            ).map(([label, key, value, tone]) => {
+              const active = summaryFocus === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setCandidatePage(1);
+                    setSummaryFocus((prev) => (prev === key ? null : key));
+                  }}
+                  className={`rounded-xl border px-3 py-2 text-left transition ${
+                    active
+                      ? "border-sb-accent bg-sb-accent/10 ring-1 ring-sb-accent/40"
+                      : "border-[var(--surface-border)] bg-[var(--background)]/40 hover:bg-[var(--foreground)]/5"
+                  }`}
+                  title={
+                    active
+                      ? "Show all SKUs again"
+                      : `Show only ASINs in ${label.toLowerCase()}`
+                  }
+                >
+                  <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
+                    {value ?? "—"}
+                  </div>
+                  <div className="mt-1 text-[11px] leading-snug text-[var(--muted-foreground)]">{label}</div>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-3 text-[11px] text-[var(--muted-foreground)]">
+            Last repricer pass:{" "}
+            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+              {runSummary?.raised ?? 0} prices raised
+            </span>
+            {" · "}
+            <span className="font-semibold text-rose-700 dark:text-rose-300">
+              {runSummary?.cut ?? 0} prices lowered
+            </span>
+            {" · "}
+            <span className="font-semibold text-[var(--foreground)]">
+              {runSummary?.held ?? 0} prices left unchanged
+            </span>
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)]">
+          <button
+            type="button"
+            aria-expanded={rulesOpen}
+            onClick={() => setRulesOpen((open) => !open)}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+          >
+            <span className="text-sm font-semibold text-[var(--foreground)]">
+              Saved pricing rules
+              <span className="ml-2 text-xs font-normal text-[var(--muted-foreground)]">
+                {ruleLibrary.presets.length}
+              </span>
+            </span>
+            <span className="text-xs font-semibold text-[var(--muted-foreground)]">
+              {rulesOpen ? "Hide" : "Show"}
+            </span>
+          </button>
+          {rulesOpen ? (
+          <div className="border-t border-[var(--surface-border)] px-4 pb-4">
           {ruleLibrary.presets.length === 0 ? (
             <p className="mt-3 text-sm text-[var(--muted-foreground)]">
               No saved templates yet, or the list could not be loaded (check the
@@ -1808,71 +1885,8 @@ export default function RepricerPage() {
               })}
             </ul>
           )}
-        </div>
-        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface)] p-4">
-          <div className="flex items-end justify-between gap-3">
-            <h2 className="text-sm font-semibold text-[var(--foreground)]">Right now</h2>
-            <div className="text-right">
-              <div className="text-2xl font-semibold tabular-nums leading-none">
-                {runSummary?.asins ?? "—"}
-              </div>
-              <div className="mt-1 text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">
-                ASINs on a rule
-              </div>
-            </div>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {(
-              [
-                ["SKUs where I hold the buy box", "buyBox", runSummary?.buyBox, "text-emerald-700 dark:text-emerald-300"],
-                ["SKUs matching the lowest offer", "lowestOffer", runSummary?.lowestOffer, "text-sky-700 dark:text-sky-300"],
-                ["SKUs at my minimum rule", "onMinimum", runSummary?.onMinimum, "text-amber-800 dark:text-amber-200"],
-                ["In-stock SKUs waiting for a price rise", "waitingForBounce", runSummary?.waitingForBounce, "text-[var(--foreground)]"],
-              ] as const
-            ).map(([label, key, value, tone]) => {
-              const active = summaryFocus === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setCandidatePage(1);
-                    setSummaryFocus((prev) => (prev === key ? null : key));
-                  }}
-                  className={`rounded-xl border px-3 py-2 text-left transition ${
-                    active
-                      ? "border-sb-accent bg-sb-accent/10 ring-1 ring-sb-accent/40"
-                      : "border-[var(--surface-border)] bg-[var(--background)]/40 hover:bg-[var(--foreground)]/5"
-                  }`}
-                  title={
-                    active
-                      ? "Show all SKUs again"
-                      : `Show only ASINs in ${label.toLowerCase()}`
-                  }
-                >
-                  <div className={`text-lg font-semibold tabular-nums leading-none ${tone}`}>
-                    {value ?? "—"}
-                  </div>
-                  <div className="mt-1 text-[11px] leading-snug text-[var(--muted-foreground)]">{label}</div>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-3 text-[11px] text-[var(--muted-foreground)]">
-            Last repricer pass:{" "}
-            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-              {runSummary?.raised ?? 0} prices raised
-            </span>
-            {" · "}
-            <span className="font-semibold text-rose-700 dark:text-rose-300">
-              {runSummary?.cut ?? 0} prices lowered
-            </span>
-            {" · "}
-            <span className="font-semibold text-[var(--foreground)]">
-              {runSummary?.held ?? 0} prices left unchanged
-            </span>
-          </p>
-        </div>
+          ) : null}
         </div>
 
         {err ? (
