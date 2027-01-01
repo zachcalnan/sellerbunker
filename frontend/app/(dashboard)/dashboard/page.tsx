@@ -1110,18 +1110,14 @@ function HomeInner() {
           </div>
         ) : null}
         {(stockAlertSummary?.unfulfillable?.length ?? 0) > 0 ? (
-          <div className="rounded-xl border border-red-400 bg-red-50 px-4 py-3 text-sm text-red-900">
-            <p className="font-semibold">
-              {stockAlertSummary!.unfulfillable!.length === 1
-                ? "This product has stock Amazon cannot sell"
-                : `${stockAlertSummary!.unfulfillable!.length} products have stock Amazon cannot sell`}
-            </p>
-            <ul className="mt-2 flex flex-col gap-2">
+          <div className="rounded-lg border border-red-400 bg-red-50 px-3 py-2 text-xs text-red-900">
+            <ul className="flex flex-col gap-1.5">
               {stockAlertSummary!.unfulfillable!.map((row) => {
                 const qty = Math.max(0, row.unfulfillableQty ?? 0);
+                const shortTitle = (row.title || row.sku).split(" - ")[0];
                 return (
-                  <li key={`${row.sku}-${row.marketplaceId ?? ""}`} className="flex items-center gap-3">
-                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-white ring-1 ring-red-200">
+                  <li key={`${row.sku}-${row.marketplaceId ?? ""}`} className="flex items-center gap-2">
+                    <div className="h-8 w-8 shrink-0 overflow-hidden rounded bg-white ring-1 ring-red-200">
                       {row.imageUrl ? (
                         <img
                           src={row.imageUrl}
@@ -1130,14 +1126,16 @@ function HomeInner() {
                           referrerPolicy="no-referrer"
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] leading-tight text-red-400">
-                          {row.sku}
+                        <div className="flex h-full w-full items-center justify-center text-[9px] text-red-400">
+                          {row.sku.slice(0, 4)}
                         </div>
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate font-medium">{row.title || row.sku}</p>
-                      <p className="text-red-800">
+                      <p className="truncate font-medium" title={row.title || row.sku}>
+                        {shortTitle}
+                      </p>
+                      <p className="truncate text-red-800">
                         {row.sku}
                         {qty > 0 ? ` · ${qty} unfulfillable` : ""}
                         {row.reason ? ` · ${row.reason}` : ""}
@@ -1147,9 +1145,9 @@ function HomeInner() {
                 );
               })}
             </ul>
-            <p className="mt-2 text-red-800">
+            <p className="mt-1 text-red-800">
               <Link href="/stock-problems" className="font-medium underline">
-                See the details
+                See details
               </Link>
               {" · "}
               <a
@@ -1158,9 +1156,8 @@ function HomeInner() {
                 rel="noopener noreferrer"
                 className="font-medium underline"
               >
-                Open Seller Central
+                Seller Central
               </a>
-              {" "}to create a removal order or check reimbursement.
             </p>
           </div>
         ) : null}
