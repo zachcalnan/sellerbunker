@@ -1136,7 +1136,12 @@ export class AmazonSpApiClient {
       }
       const message = `SP-API request failed: ${options.method} ${options.path} (${response.statusCode}) ${response.body}`;
       this.lwaSecretAlert?.noteFailure(message);
-      this.healthSink?.note(credentials.orgId, response.statusCode, message);
+      const expectedTransportDenied =
+        (response.statusCode === 401 || response.statusCode === 403) &&
+        (options.path ?? '').includes('/transportDetails');
+      if (!expectedTransportDenied) {
+        this.healthSink?.note(credentials.orgId, response.statusCode, message);
+      }
       throw new Error(message);
     }
 

@@ -8,6 +8,8 @@ import { UsersService } from '../users/users.service';
 import {
   HEALTH_ALERT_COOLDOWN_MS,
   evaluateAmazonHealth,
+  healthPushBody,
+  isExpectedInboundTransportDenied,
   sanitizeSpApiErrorMessage,
 } from './stock-alert-health.util';
 import {
@@ -34,7 +36,8 @@ import {
 } from './unfulfillable-banner-snooze.util';
 
 const LATE_INBOUND_STATUSES = ['IN_TRANSIT', 'DELIVERED', 'CHECKED_IN', 'RECEIVING'];
-const CLOSED_STATUSES = ['CLOSED', 'CANCELLED', 'DELETED'];
+const CLOSED_STATUSES = ['CLOSED'];
+const CLOSED_SHORT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const LOST_REIMBURSEMENT_REASONS = [
   'lost_warehouse',
   'damaged_warehouse',
@@ -287,6 +290,7 @@ export class StockAlertsService implements OnModuleInit {
       return;
     }
     if (status !== 401 && status !== 403) return;
+    if (isExpectedInboundTransportDenied(status, rawMessage)) return;
     const message = sanitizeSpApiErrorMessage(rawMessage);
     await this.prisma.orgAmazonHealth.upsert({
       where: { orgId },
@@ -418,6 +422,8 @@ export class StockAlertsService implements OnModuleInit {
         shipmentId: true,
         shipmentStatus: true,
         deliveryDate: true,
+        lastUpdatedDate: true,
+        updatedAt: true,
         itemLines: {
           select: {
             sellerSku: true,
@@ -440,9 +446,17 @@ export class StockAlertsService implements OnModuleInit {
       for (const line of shipment.itemLines) {
         const short = Math.max(0, line.quantityShipped - line.quantityReceived);
         const unsellable = line.quantityDamaged;
-        const closedShort = CLOSED_STATUSES.includes(status) && short > 0;
-        const missing = short > 0 || unsellable > 0;
-        const problemQty = (late && missing ? Math.max(short, 1) : 0) + (closedShort || unsellable > 0 ? short + unsellable : 0);
+        const closedAt = shipment.lastUpdatedDate ?? shipment.updatedAt ?? shipment.deliveryDate;
+        const closedRecently =
+          closedAt != null && now.getTime() - closedAt.getTime() <= CLOSED_SHORT_LOOKBACK_MS;
+        const closedShort =
+          CLOSED_STATUSES.includes(status) && short > 0 && closedRecently;
+        const unsellableOpen =
+          unsellable > 0 && (!CLOSED_STATUSES.includes(status) || closedRecently);
+        const missing = short > 0 || unsellableOpen;
+        const problemQty =
+          (late && missing ? Math.max(short, 1) : 0) +
+          (closedShort || unsellableOpen ? short + unsellable : 0);
         const subject = `${shipment.shipmentId}|${line.sellerSku}`;
         const body = late
           ? `${shipment.shipmentId} ${line.sellerSku} still ${status} more than 10 days after expected arrival.`
@@ -451,7 +465,7 @@ export class StockAlertsService implements OnModuleInit {
           orgId,
           kind: 'inbound',
           subjectKey: subject,
-          qty: missing && (late || closedShort || unsellable > 0) ? Math.max(problemQty, 1) : 0,
+          qty: missing && (late || closedShort || unsellableOpen) ? Math.max(problemQty, 1) : 0,
           title: 'Inbound shipment problem',
           body,
           url: '/shipments',
@@ -635,12 +649,19 @@ export class StockAlertsService implements OnModuleInit {
       evaln.unhealthy &&
       (!saved.lastHealthAlertAt || Date.now() - saved.lastHealthAlertAt.getTime() >= HEALTH_ALERT_COOLDOWN_MS)
     ) {
-      await this.push.notifyOrg(orgId, {
-        title: 'Amazon sync needs attention',
-        body: evaln.bannerReason ?? 'Prices and orders are not updating.',
-        url: '/dashboard',
-        tag: `amazon-health-${orgId}`,
-      });
+      await this.push.notifyOrg(
+        orgId,
+        {
+          title: 'Amazon sync needs attention',
+          body: healthPushBody(evaln),
+          url: '/dashboard',
+          tag: 'amazon-health',
+        },
+        {
+          dedupeKey: `amazon-health:${orgId}`,
+          dedupeTtlSec: Math.ceil(HEALTH_ALERT_COOLDOWN_MS / 1000),
+        },
+      );
       await this.prisma.orgAmazonHealth.update({
         where: { orgId },
         data: { lastHealthAlertAt: new Date() },
@@ -1015,6 +1036,8 @@ export class StockAlertsService implements OnModuleInit {
         shipmentId: true,
         shipmentStatus: true,
         deliveryDate: true,
+        lastUpdatedDate: true,
+        updatedAt: true,
         itemLines: {
           select: {
             sellerSku: true,
@@ -1045,8 +1068,12 @@ export class StockAlertsService implements OnModuleInit {
         now.getTime() - shipment.deliveryDate.getTime() > 10 * 24 * 60 * 60 * 1000;
       for (const line of shipment.itemLines) {
         const short = line.quantityReceived < line.quantityShipped;
-        const closedShort = CLOSED_STATUSES.includes(status) && short;
-        const damaged = line.quantityDamaged > 0;
+        const closedAt = shipment.lastUpdatedDate ?? shipment.updatedAt ?? shipment.deliveryDate;
+        const closedRecently =
+          closedAt != null && now.getTime() - closedAt.getTime() <= CLOSED_SHORT_LOOKBACK_MS;
+        const closedShort = CLOSED_STATUSES.includes(status) && short && closedRecently;
+        const damaged =
+          line.quantityDamaged > 0 && (!CLOSED_STATUSES.includes(status) || closedRecently);
         if (!short && !damaged) continue;
         if (!late && !closedShort && !damaged) continue;
         out.push({

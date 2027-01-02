@@ -2,7 +2,7 @@
 
 export const ORDERS_STALE_MS = 6 * 60 * 60 * 1000;
 export const PRICE_PUSH_FAIL_MS = 30 * 60 * 1000;
-export const HEALTH_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
+export const HEALTH_ALERT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 export type AmazonHealthSnapshot = {
   amazonLinked: boolean;
@@ -28,6 +28,25 @@ function asTime(v: Date | string | null | undefined): number | null {
 
 export function isAuthFailureStatus(status: number | null | undefined): boolean {
   return status === 401 || status === 403;
+}
+
+/** Inbound v0 transport details often 403s on old shipments even while orders still sync. */
+export function isExpectedInboundTransportDenied(
+  status: number | null | undefined,
+  message: string | null | undefined,
+): boolean {
+  if (!isAuthFailureStatus(status)) return false;
+  return /\/transportDetails\b/i.test(String(message ?? ''));
+}
+
+export function healthPushBody(evaln: AmazonHealthEvaluation): string {
+  const reasons = evaln.reasons.map((reason) =>
+    reason
+      .replace(/:\s*SP-API request failed:.*$/i, '')
+      .replace(/:\s*LWA token request failed:.*$/i, ': Amazon login failed'),
+  );
+  if (reasons.length === 0) return 'Prices and orders are not updating.';
+  return reasons.join('. ');
 }
 
 export function sanitizeSpApiErrorMessage(raw: string): string {
@@ -56,6 +75,7 @@ export function evaluateAmazonHealth(
   const okAt = asTime(snap.lastSuccessfulSpApiAt);
   const authFail =
     isAuthFailureStatus(snap.lastSpApiErrorStatus) &&
+    !isExpectedInboundTransportDenied(snap.lastSpApiErrorStatus, snap.lastSpApiError) &&
     errAt != null &&
     (okAt == null || errAt > okAt);
   if (authFail) {

@@ -190,15 +190,42 @@ export class PushService {
         return { sent: 0, skipped: false };
       }
       let sent = 0;
+      let attempted = 0;
+      const tagTtlSec = 30 * 60;
       for (const sub of uniqueSubs) {
-        const ok = await this.sendToSubscription(sub, payload);
-        if (ok) sent += 1;
+        const tag = payload.tag?.trim();
+        const userTagKey = tag ? `user-tag:${sub.userId}:${tag}` : null;
+        const userTagLock = userTagKey ? `push:dedupe-lock:${userTagKey}` : null;
+        if (userTagKey && (await this.wasDedupeHit(userTagKey))) {
+          continue;
+        }
+        if (userTagLock) {
+          try {
+            const locked = await this.redis.setIfNotExistsWithExpiry(userTagLock, '1', 45);
+            if (!locked) continue;
+          } catch {
+            // If Redis is down, still attempt send.
+          }
+        }
+        try {
+          if (userTagKey && (await this.wasDedupeHit(userTagKey))) {
+            continue;
+          }
+          attempted += 1;
+          const ok = await this.sendToSubscription(sub, payload);
+          if (ok) {
+            sent += 1;
+            if (userTagKey) await this.markDedupe(userTagKey, tagTtlSec);
+          }
+        } finally {
+          if (userTagLock) await this.redis.del(userTagLock).catch(() => undefined);
+        }
       }
-      if (sent === 0) {
+      if (sent === 0 && attempted > 0) {
         this.logger.warn(
           `Push sent=0 for orgId=${orgId} tag=${payload.tag ?? ''} subs=${uniqueSubs.length}`,
         );
-      } else {
+      } else if (sent > 0) {
         this.logger.log(
           `Push sent=${sent} orgId=${orgId} tag=${payload.tag ?? ''}`,
         );
