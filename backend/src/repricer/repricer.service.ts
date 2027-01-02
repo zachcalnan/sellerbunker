@@ -445,7 +445,27 @@ export class RepricerService {
       create: { orgId, productId: pid, ruleSetId: rid, enabled: true },
       update: { ruleSetId: rid, enabled: true },
     });
+    await this.clearAutoEnrollOptOut(orgId, [pid]);
 
+    return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
+  }
+
+  /** Remove the pricing rule from one SKU and keep it off auto-enrol. */
+  async clearSkuPricingRule(orgId: string, productId: string) {
+    const pid = productId.trim();
+    if (!pid) throw new BadRequestException('productId is required');
+    const userIds = await this.getOrgMemberUserIds(orgId);
+    const productOk = await this.prisma.product.findFirst({
+      where: { id: pid, userId: { in: userIds } },
+      select: { id: true },
+    });
+    if (!productOk) throw new BadRequestException('SKU is not available for your organization');
+
+    await (this.prisma as any).repricerSelectedSku.updateMany({
+      where: { orgId, productId: pid },
+      data: { ruleSetId: null },
+    });
+    await this.markAutoEnrollOptOut(orgId, [pid], 'rule_removed');
     return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
   }
 
@@ -613,6 +633,7 @@ export class RepricerService {
         context: { fixedPrice: true },
       },
     });
+    await this.markAutoEnrollOptOut(orgId, [pid], 'fixed_price');
     return { ok: true as const, price, selected: await this.getSelectedSkus(orgId) };
   }
 
@@ -717,6 +738,10 @@ export class RepricerService {
         update: { ruleSetId: rid, minListPrice: floor, enabled: true },
       });
     }
+    await this.clearAutoEnrollOptOut(
+      orgId,
+      products.map((p) => p.id),
+    );
 
     return {
       ok: true as const,
@@ -743,6 +768,7 @@ export class RepricerService {
     const existing = await (this.prisma as any).repricerSelectedSku.findUnique({
       where: { orgId_productId: { orgId, productId: pid } },
     });
+    await this.markAutoEnrollOptOut(orgId, [pid], 'removed_from_repricer');
     if (!existing) {
       // Nothing to unassign.
       return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
@@ -753,6 +779,61 @@ export class RepricerService {
     });
 
     return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
+  }
+
+  private async markAutoEnrollSeen(orgId: string, productIds: string[], at = new Date()) {
+    const ids = [...new Set(productIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (!ids.length) return;
+    await (this.prisma as any).repricerAutoEnrollLog.createMany({
+      data: ids.map((productId) => ({
+        orgId,
+        productId,
+        firstEnrolledAt: at,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  private async markAutoEnrollOptOut(
+    orgId: string,
+    productIds: string[],
+    reason: 'rule_removed' | 'fixed_price' | 'removed_from_repricer',
+  ) {
+    const ids = [...new Set(productIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (!ids.length) return;
+    const now = new Date();
+    for (const productId of ids) {
+      await (this.prisma as any).repricerAutoEnrollLog.upsert({
+        where: { orgId_productId: { orgId, productId } },
+        create: {
+          orgId,
+          productId,
+          firstEnrolledAt: now,
+          optedOutAt: now,
+          reason,
+        },
+        update: { optedOutAt: now, reason },
+      });
+    }
+  }
+
+  private async clearAutoEnrollOptOut(orgId: string, productIds: string[]) {
+    const ids = [...new Set(productIds.map((id) => String(id).trim()).filter(Boolean))];
+    if (!ids.length) return;
+    const now = new Date();
+    for (const productId of ids) {
+      await (this.prisma as any).repricerAutoEnrollLog.upsert({
+        where: { orgId_productId: { orgId, productId } },
+        create: {
+          orgId,
+          productId,
+          firstEnrolledAt: now,
+          optedOutAt: null,
+          reason: null,
+        },
+        update: { optedOutAt: null, reason: null },
+      });
+    }
   }
 
   private static readonly REPRICER_AUTO_ENROLL_SYSTEM_SKUS = new Set([
@@ -794,8 +875,8 @@ export class RepricerService {
   }
 
   /**
-   * After FBA inventory sync: every SKU with available stock and no pricing rule
-   * gets the 15% ROI rule. Existing rules are left as they are.
+   * After FBA inventory sync: a SKU with available stock is auto-enrolled once.
+   * Later rule removal or "Remove from repricer" is permanent until the user assigns a rule.
    * Uses {@link resolveAutoEnrollRuleSet} (default name hint: "15% 6 months").
    * Opt out: REPRICER_AUTO_ENROLL_IN_STOCK=false
    */
@@ -838,10 +919,16 @@ export class RepricerService {
     const hasAnyRepricerRow = new Set<string>(
       (already ?? []).map((r: { productId: string }) => String(r.productId)),
     );
-    const needsRule = new Set<string>(
-      (already ?? [])
-        .filter((r: { productId: string; ruleSetId?: string | null }) => !r.ruleSetId)
-        .map((r: { productId: string }) => String(r.productId)),
+
+    const seenRows = await (this.prisma as any).repricerAutoEnrollLog.findMany({
+      where: {
+        orgId,
+        ...(onlyIds.length ? { productId: { in: onlyIds } } : {}),
+      },
+      select: { productId: true },
+    });
+    const alreadySeen = new Set<string>(
+      (seenRows ?? []).map((r: { productId: string }) => String(r.productId)),
     );
 
     const candidates = await this.prisma.product.findMany({
@@ -856,26 +943,23 @@ export class RepricerService {
       select: { id: true, sku: true, asin: true },
     });
 
-    const toEnroll = candidates.filter((p) => {
-      if (hasAnyRepricerRow.has(p.id)) return false;
+    const eligible = candidates.filter((p) => {
       const sku = String(p.sku ?? '').trim();
       const asin = String(p.asin ?? '').trim();
       if (!sku || RepricerService.REPRICER_AUTO_ENROLL_SYSTEM_SKUS.has(sku)) return false;
       return asin.length > 0;
     });
-
-    const attachRule = candidates.filter((p) => needsRule.has(p.id));
-    if (attachRule.length > 0) {
-      await (this.prisma as any).repricerSelectedSku.updateMany({
-        where: { orgId, productId: { in: attachRule.map((p) => p.id) }, ruleSetId: null },
-        data: { ruleSetId: String(ruleSet.id), enabled: true },
-      });
+    const skipped = eligible.filter((p) => !hasAnyRepricerRow.has(p.id) && alreadySeen.has(p.id));
+    if (skipped.length > 0) {
+      this.logger.log(`[autoEnroll] skipped ${skipped.length} SKU(s): previously enrolled/opted out`);
     }
+
+    const toEnroll = eligible.filter((p) => !hasAnyRepricerRow.has(p.id) && !alreadySeen.has(p.id));
 
     if (toEnroll.length === 0) {
       return {
         ok: true,
-        enrolled: attachRule.length,
+        enrolled: 0,
         ruleSetId: ruleSet.id,
         ruleSetName: ruleSet.name ?? null,
       };
@@ -891,6 +975,10 @@ export class RepricerService {
       })),
       skipDuplicates: true,
     });
+    await this.markAutoEnrollSeen(
+      orgId,
+      toEnroll.map((p) => p.id),
+    );
 
     this.logger.log(
       `[autoEnroll] org ${orgId.slice(0, 8)}… enrolled ${toEnroll.length} newly in-stock SKU(s) (no prior rule) → "${ruleSet.name}"`,
@@ -944,6 +1032,15 @@ export class RepricerService {
         Boolean(r.stayHigh),
       ]),
     );
+    const previous = await (this.prisma as any).repricerSelectedSku.findMany({
+      where: { orgId },
+      select: { productId: true },
+    });
+    const keep = new Set(unique);
+    const dropped = (previous ?? [])
+      .map((r: { productId: string }) => String(r.productId))
+      .filter((pid: string) => !keep.has(pid));
+    await this.markAutoEnrollOptOut(orgId, dropped, 'removed_from_repricer');
     await (this.prisma as any).repricerSelectedSku.deleteMany({ where: { orgId } });
     if (unique.length === 0) return { ok: true, selected: [] as any[] };
     await (this.prisma as any).repricerSelectedSku.createMany({
@@ -958,6 +1055,7 @@ export class RepricerService {
       })),
       skipDuplicates: true,
     });
+    await this.clearAutoEnrollOptOut(orgId, unique);
     return { ok: true, selected: await this.getSelectedSkus(orgId) };
   }
 
@@ -1104,6 +1202,15 @@ export class RepricerService {
     if (!row) throw new BadRequestException('Pricing rule not found');
 
     // Drop SKUs from the repricer cohort that used this preset (same as unassign; frees slots).
+    const dropped = await (this.prisma as any).repricerSelectedSku.findMany({
+      where: { orgId, ruleSetId: rid },
+      select: { productId: true },
+    });
+    await this.markAutoEnrollOptOut(
+      orgId,
+      (dropped ?? []).map((r: { productId: string }) => String(r.productId)),
+      'rule_removed',
+    );
     await (this.prisma as any).repricerSelectedSku.deleteMany({
       where: { orgId, ruleSetId: rid },
     });
@@ -2762,6 +2869,8 @@ export class RepricerService {
         enabled: true,
       },
     });
+    if (next.ruleSetId) await this.clearAutoEnrollOptOut(orgId, [pid]);
+    else await this.markAutoEnrollOptOut(orgId, [pid], 'rule_removed');
     return { ok: true as const, selected: await this.getSelectedSkus(orgId) };
   }
 
@@ -4286,7 +4395,7 @@ export class RepricerService {
       .filter((id: string) => id.length > 0);
 
     const memberUserIds = userIds.length ? userIds : ['__none__'];
-    const [financesSnaps, latestLogs, latestChanges, snapshots] = productIds.length
+    const [financesSnaps, latestLogs, latestChanges, snapshots, autoEnrollLogs] = productIds.length
       ? await Promise.all([
           this.amazonService.getLatestFinancesFeeSnapshotsForProducts(userIds, productIds),
           prisma.repricerLog.findMany({
@@ -4326,8 +4435,17 @@ export class RepricerService {
               refreshedAt: true,
             },
           }),
+          prisma.repricerAutoEnrollLog.findMany({
+            where: { orgId, productId: { in: productIds } },
+            select: {
+              productId: true,
+              firstEnrolledAt: true,
+              optedOutAt: true,
+              reason: true,
+            },
+          }),
         ])
-      : [new Map(), [], [], []];
+      : [new Map(), [], [], [], []];
 
     const [mpRows, healthRow, sellerAccount, planningRows, returnRows, shipmentRows] = await Promise.all([
       productIds.length
@@ -4455,6 +4573,8 @@ export class RepricerService {
     for (const l of latestChanges ?? []) changeByProduct.set(String(l.productId), l);
     const snapByProduct = new Map<string, any>();
     for (const s of snapshots ?? []) snapByProduct.set(String(s.productId), s);
+    const autoEnrollByProduct = new Map<string, any>();
+    for (const row of autoEnrollLogs ?? []) autoEnrollByProduct.set(String(row.productId), row);
 
     const skus = pageRows.map((row: any) => {
       const p = row.product ?? {};
@@ -4561,6 +4681,14 @@ export class RepricerService {
         title: p.title ?? null,
         enabled: Boolean(row.enabled),
         engineWillProcess: Boolean(row.enabled) && row.ruleSetId != null,
+        autoEnroll: (() => {
+          const log = autoEnrollByProduct.get(String(p.id)) ?? null;
+          return {
+            firstEnrolledAt: log?.firstEnrolledAt ?? null,
+            optedOutAt: log?.optedOutAt ?? null,
+            reason: log?.reason ?? null,
+          };
+        })(),
         stock: inv
           ? {
               totalQty: toNumOrNull(inv.totalQty),

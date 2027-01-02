@@ -404,6 +404,11 @@ describe('RepricerService.exportForApiKey', () => {
       lastSuccessfulPricePushAt: null,
     });
     expect(out.skus[0].stock!.unfulfillableQty).toBe(0);
+    expect(out.skus[0].autoEnroll).toEqual({
+      firstEnrolledAt: null,
+      optedOutAt: null,
+      reason: null,
+    });
     expect(out.stockProblems.unfulfillableQty).toBe(0);
     expect(out.skus[0].bounds.protectedFloor).toEqual(expect.any(Number));
     expect(out.ruleLibrary.presets[0].minProfitBuffer).toBeNull();
@@ -458,6 +463,31 @@ describe('RepricerService.exportForApiKey', () => {
     expect(s.lastPriceChange!.nextPrice).toBe(29);
     expect(s.stock!.availableQty).toBe(5);
     expect(s.cogs).toBe(19.9);
+  });
+
+  it('includes auto-enrol history per SKU', async () => {
+    const p = product();
+    const firstEnrolledAt = new Date('2026-12-01T00:00:00Z');
+    const optedOutAt = new Date('2026-12-20T00:00:00Z');
+    const { out, calls } = await exportFor([selectedRow(p)], {
+      'repricerAutoEnrollLog.findMany': () => [
+        {
+          productId: p.id,
+          firstEnrolledAt,
+          optedOutAt,
+          reason: 'removed_from_repricer',
+        },
+      ],
+    });
+    expect(out.skus[0].autoEnroll).toEqual({
+      firstEnrolledAt,
+      optedOutAt,
+      reason: 'removed_from_repricer',
+    });
+    const logCall = calls.find(
+      (c) => c.model === 'repricerAutoEnrollLog' && c.method === 'findMany',
+    );
+    expect(logCall?.args.where.orgId).toBe(ORG);
   });
 
   it('includes unfulfillable qty and sanitised health without secrets', async () => {

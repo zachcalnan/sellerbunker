@@ -182,6 +182,7 @@ model Organization {
   notificationPreference OrgNotificationPreference?
   amazonHealth           OrgAmazonHealth?
   stockAlertCursors      StockAlertCursor[]
+  repricerAutoEnrollLogs RepricerAutoEnrollLog[]
 
   @@map("organizations")
 }
@@ -330,6 +331,7 @@ model Product {
   orders      Order[]
   repricerSelectedSkus RepricerSelectedSku[]
   repricerLogs RepricerLog[]
+  repricerAutoEnrollLogs RepricerAutoEnrollLog[]
   user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   purchases   Purchase[]
 
@@ -680,6 +682,25 @@ model RepricerSelectedSku {
   @@index([productId])
   @@index([ruleSetId])
   @@map("repricer_selected_skus")
+}
+
+/// First auto-enrol sighting for a SKU. Survives repricer_selected_skus deletion so auto-enrol cannot put a SKU back.
+model RepricerAutoEnrollLog {
+  id               String    @id @default(uuid())
+  orgId            String    @map("org_id")
+  productId        String    @map("product_id")
+  firstEnrolledAt  DateTime  @map("first_enrolled_at")
+  optedOutAt       DateTime? @map("opted_out_at")
+  reason           String?
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  product          Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, productId])
+  @@index([orgId])
+  @@index([productId])
+  @@map("repricer_auto_enroll_logs")
 }
 
 model RepricerMarketSnapshot {
